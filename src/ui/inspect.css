@@ -1,0 +1,250 @@
+.inspect {
+  padding: 0;
+  pointer-events: auto;
+}
+
+.inspect-stage {
+  position: absolute;
+  inset: 0;
+  cursor: grab;
+  touch-action: none;
+}
+
+.inspect-stage.held {
+  cursor: grabbing;
+}
+
+.inspect-column {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  padding: 12.5vh calc(76 * var(--u)) 0 calc(var(--edge) + var(--inset));
+  background: linear-gradient(90deg, rgba(15, 17, 15, 0.92) 84%, rgba(15, 17, 15, 0));
+  pointer-events: none;
+}
+
+.inspect .note {
+  min-height: 1.5em;
+  font-size: max(13px, 21 * var(--u));
+}
+
+.inspect .menu {
+  margin-top: 2.6vh;
+  width: max(258px, 470 * var(--u));
+}
+
+.inspect .menu .cursor {
+  width: max(11px, 20 * var(--u));
+  height: max(32px, 60 * var(--u));
+  left: calc(-13 * var(--u));
+}
+
+.inspect .item {
+  position: relative;
+  width: 100%;
+  min-height: max(27px, 52 * var(--u));
+  padding: max(2px, 6 * var(--u)) 0 max(2px, 6 * var(--u)) var(--inset);
+  gap: 0;
+  font-size: max(15px, 27 * var(--u));
+}
+
+.inspect .item > span {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.inspect .item small,
+.inspect .item b {
+  font-size: max(12.5px, 21 * var(--u));
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.inspect .item b {
+  width: 3.1em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.inspect .item:not(.hurt) small,
+.inspect .item:not(.hurt) b {
+  opacity: 0;
+}
+
+.inspect .item.hurt small,
+.inspect .item.hurt b {
+  font-weight: 600;
+  color: var(--hurt);
+}
+
+.inspect .item:first-of-type {
+  margin-bottom: max(5px, 12 * var(--u));
+}
+
+.inspect .item:hover {
+  color: #fbfcf4;
+}
+
+.marks {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.mark {
+  position: absolute;
+  top: 0;
+  left: 0;
+  --hurt: var(--paint);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.mark.hurt {
+  --hurt: color-mix(in oklab, #f6bd6c calc(100% - min(100%, var(--harm) * 135%)), #ea3a26);
+  opacity: 0.9;
+}
+
+.mark.behind,
+.pointed .mark:not(.current) {
+  opacity: 0.2;
+}
+
+.mark.current {
+  opacity: 1;
+}
+
+.mark i {
+  position: absolute;
+  top: calc(-5 * var(--u) - 1px);
+  left: calc(-5 * var(--u) - 1px);
+  width: calc(10 * var(--u) + 2px);
+  height: calc(10 * var(--u) + 2px);
+  border: max(1.5px, 2.5 * var(--u)) solid var(--hurt);
+  border-radius: 50%;
+  background: rgba(16, 19, 16, 0.55);
+}
+
+.mark span {
+  position: absolute;
+  bottom: max(20px, 40 * var(--u));
+  left: max(24px, 48 * var(--u));
+  padding: max(2px, 5 * var(--u)) max(7px, 14 * var(--u));
+  background: rgba(14, 17, 14, 0.8);
+  border-bottom: max(1.5px, 2.5 * var(--u)) solid var(--hurt);
+  font-size: max(14px, 24 * var(--u));
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  opacity: 0;
+  text-shadow: 0 0 4px rgba(16, 19, 16, 0.9);
+  transition: opacity 0.2s ease;
+}
+
+.mark span::before {
+  content: '';
+  position: absolute;
+  top: calc(100% + max(0.4px, 1 * var(--u)));
+  right: 100%;
+  width: calc(max(24px, 48 * var(--u)) * 1.28);
+  height: max(1.5px, 2.5 * var(--u));
+  background: var(--hurt);
+  transform: rotate(-39.8deg);
+  transform-origin: 100% 50%;
+}
+
+.mark.flipped span {
+  right: max(24px, 48 * var(--u));
+  left: auto;
+}
+
+.mark.flipped span::before {
+  right: auto;
+  left: 100%;
+  transform: rotate(39.8deg);
+  transform-origin: 0 50%;
+}
+
+.mark span b {
+  margin-left: 0.4em;
+  font-weight: 600;
+  color: var(--hurt);
+}
+
+.mark.current span {
+  opacity: 1;
+}
+
+.inspect-guide {
+  position: absolute;
+  bottom: max(14px, 5.5vh);
+  left: calc(var(--edge) + var(--inset));
+  pointer-events: none;
+  font-size: var(--small);
+  color: var(--faded);
+}
+
+.inspect-close {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + max(6px, 4.4vh));
+  right: calc(env(safe-area-inset-right) + max(12px, 40 * var(--u)));
+  display: flex;
+  gap: 0.6em;
+  align-items: center;
+  min-height: 44px;
+  font-size: max(15px, 25 * var(--u));
+  font-weight: 600;
+  outline: none;
+}
+
+.inspect-close:hover,
+.inspect-close:focus-visible {
+  color: var(--lamp);
+}
+
+body[data-input='touch'] .inspect-close kbd {
+  display: none;
+}
+
+@media (max-height: 640px) {
+  .inspect-column {
+    padding-top: 6vh;
+  }
+}
+
+@media (max-height: 460px) {
+  .inspect-column {
+    padding-top: 4vh;
+  }
+
+  .inspect .note {
+    display: none;
+  }
+
+  .inspect .menu {
+    margin-top: 0;
+    width: 246px;
+  }
+
+  .inspect .item {
+    min-height: 24px;
+    padding-top: 1px;
+    padding-bottom: 1px;
+    font-size: 14px;
+  }
+
+  .inspect .item small,
+  .inspect .item b {
+    font-size: 12px;
+  }
+
+  .inspect .item:first-of-type {
+    margin-bottom: 2px;
+  }
+
+  .inspect-guide {
+    bottom: 8px;
+  }
+}

@@ -1,0 +1,14 @@
+node_modules
+dist
+dist-artifact
+dev
+/captures
+.env*
+!.env.example
+*.log
+*.tsbuildinfo
+.claude/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

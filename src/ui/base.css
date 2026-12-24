@@ -1,0 +1,219 @@
+@font-face {
+  font-family: 'Road Sign';
+  font-weight: 500;
+  font-display: block;
+  src: url('/fonts/road-sign-500.woff2') format('woff2');
+  unicode-range: U+0020-007E, U+00B0, U+00B7, U+00D7;
+}
+
+@font-face {
+  font-family: 'Road Sign';
+  font-weight: 600;
+  font-display: block;
+  src: url('/fonts/road-sign-600.woff2') format('woff2');
+  unicode-range: U+0020-007E, U+00B0, U+00B7, U+00D7;
+}
+
+@font-face {
+  font-family: 'Road Hangul';
+  font-weight: 500;
+  font-display: block;
+  src: url('/fonts/road-hangul-500.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Road Hangul';
+  font-weight: 600;
+  font-display: block;
+  src: url('/fonts/road-hangul-600.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Road Paint';
+  font-display: block;
+  src: url('/fonts/road-paint.woff2') format('woff2');
+}
+
+:root {
+  --u: clamp(0.6px, min(100vw / 1920, 100vh / 1080), 3px);
+  --paint: #e7e9de;
+  --faded: #b9beb2;
+  --track: rgba(231, 233, 222, 0.3);
+  --asphalt: #141714;
+  --reflector: #dd4630;
+  --lamp: #f0b468;
+  --edge: max(26px + env(safe-area-inset-left), 104 * var(--u));
+  --inset: max(20px, 44 * var(--u));
+  --text: max(13px, 21 * var(--u));
+  --small: max(12px, 18 * var(--u));
+  --settle: cubic-bezier(0.2, 0.9, 0.25, 1);
+  font-family: 'Road Sign', 'Road Hangul', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
+  font-weight: 500;
+  font-size: var(--text);
+  line-height: 1.5;
+  color: var(--paint);
+  background: var(--asphalt);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  position: fixed;
+  inset: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+h1,
+h2,
+p,
+dl,
+dd {
+  margin: 0;
+  font-weight: inherit;
+}
+
+small,
+output {
+  font-size: inherit;
+}
+
+kbd {
+  display: inline-block;
+  min-width: 1.5em;
+  padding: 0 0.42em;
+  border-radius: 2px;
+  background: var(--paint);
+  color: var(--asphalt);
+  font: inherit;
+  font-weight: 600;
+  font-size: 0.86em;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+#view {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+#ui {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+#roadway {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--asphalt);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 1.1s ease 0.15s, visibility 0s linear 1.3s;
+}
+
+#roadway svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: var(--paint);
+}
+
+#roadway canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+
+#roadway i {
+  position: absolute;
+  inset: -12% 0 0;
+  height: 112%;
+  background: linear-gradient(to top, transparent 0, var(--asphalt) 11%);
+  transform: translateY(calc(var(--painted, 0) * -1%));
+  transition: transform 0.7s cubic-bezier(0.3, 0.6, 0.3, 1);
+  will-change: transform;
+}
+
+body[data-screen='loading'] #roadway,
+body[data-screen='failed'] #roadway {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+body[data-screen='failed'] #roadway svg {
+  opacity: 0.16;
+}
+
+body[data-screen='failed'] #roadway canvas {
+  display: none;
+}
+
+#status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+#rotate {
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  display: none;
+  place-items: center;
+  background: var(--asphalt);
+  font-size: 18px;
+}
+
+@media (orientation: portrait) and (max-width: 700px) {
+  body[data-input='touch'] #rotate {
+    display: grid;
+  }
+}
+
+body[data-input='touch'] .keyboard-only,
+body:not([data-input='touch']) .touch-only {
+  display: none;
+}
