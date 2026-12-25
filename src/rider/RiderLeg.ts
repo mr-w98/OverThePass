@@ -97,6 +97,20 @@ export class RiderLeg {
     this.place(hips, 0.1);
   }
 
+  bend(hips: Quaternion, hip: Vector3, toKnee: Vector3, toFoot: Vector3, across: Vector3, flex: number, toe: number): void {
+    this.hip.copy(hip);
+    this.knee.copy(hip).addScaledVector(toKnee, this.thighLength);
+    this.ankle.copy(this.knee).addScaledVector(toFoot, this.shinLength);
+    this.normal.copy(across);
+    this.solveTurns();
+    this.footTurn.setFromAxisAngle(SIDE, flex).premultiply(this.shinTurn);
+    this.place(hips, toe);
+  }
+
+  get spans(): readonly [thigh: number, shin: number] {
+    return [this.thighLength, this.shinLength];
+  }
+
   private solveTurns(): void {
     makeFrame(pointA.subVectors(this.knee, this.hip), this.normal, this.thighTurn).multiply(this.thighFrame);
     makeFrame(pointA.subVectors(this.ankle, this.knee), this.normal, this.shinTurn).multiply(this.shinFrame);

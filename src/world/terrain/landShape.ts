@@ -1,6 +1,6 @@
 import { clamp, fbm2, hash2, lerp, noise2, saturate, smoothstep } from '../../core/math';
 import { BIOMES, Biome } from '../../road/coursePlan';
-import { type Course, type CourseFrame, createFrame } from '../../road/course';
+import { type Course, type CourseFrame, ROAD, createFrame } from '../../road/course';
 
 export const STRIP_COLUMNS = [-0.3, 0, 0.12, 0.32, 0.6, 0.9, 1.13, 1.4, 1.7, 1.98, 2.3, 2.6, 2.95, 3.4, 4, 4.7, 5.5, 6.5, 7.7, 9.2, 11, 13.2, 15.8, 18.4, 21, 23.6, 26, 26.8];
 export const STRIP_CHUNK = 40;
@@ -9,6 +9,69 @@ export const SIDE_REACH = 236;
 export const FAR_CHUNK = 160;
 export const FAR_REACH = 980;
 export const SIDE_CELL = 4;
+
+const COLUMNS = STRIP_COLUMNS.length;
+const NOSE = 14;
+const RIM = 20;
+const SUNK = 0.055;
+const OUTSIDE = [0.4, 1.1, 0.22, 0.48, 0.74];
+
+const mouthColumn = (c: number, rim: number): number => {
+  if (c <= 3) return STRIP_COLUMNS[c];
+  if (c === RIM - 1) return rim - 0.3;
+  if (c < RIM) return lerp(STRIP_COLUMNS[3], rim - 0.3, ((c - 3) / (RIM - 4)) ** 1.25);
+  if (c === RIM) return rim + 0.02;
+
+  return outsideColumn(c, rim);
+};
+
+const outsideColumn = (c: number, rim: number): number => {
+  const k = c - RIM - 1;
+  if (k >= OUTSIDE.length) return STRIP_COLUMNS[c];
+  if (k < 2) return rim + OUTSIDE[k];
+
+  return lerp(rim + OUTSIDE[1], STRIP_COLUMNS[COLUMNS - 2], OUTSIDE[k]);
+};
+
+const islandColumn = (c: number, nose: number, rim: number): number => {
+  if (c <= 3) return STRIP_COLUMNS[c];
+  if (c < NOSE - 1) return lerp(STRIP_COLUMNS[3], nose - 0.4, (c - 3) / (NOSE - 4));
+  if (c === NOSE - 1) return nose - 0.4;
+  if (c === NOSE) return nose - 0.02;
+  if (c === NOSE + 1) return nose + 0.3;
+  if (c < RIM - 1) return lerp(nose + 0.3, rim - 0.3, (c - NOSE - 1) / (RIM - NOSE - 2));
+  if (c === RIM - 1) return rim - 0.3;
+  if (c === RIM) return rim + 0.02;
+
+  return outsideColumn(c, rim);
+};
+
+export const stripColumns = (course: Course, s: number, side: number, out: Float64Array): Float64Array => {
+  out.set(STRIP_COLUMNS);
+  const detour = course.detourAt(s);
+  if (!detour || detour.side !== side) return out;
+
+  const rim = detour.outerAt(s) - ROAD.halfPaved;
+  const nose = detour.innerAt(s) - ROAD.halfPaved;
+  const near = smoothstep(0.9, 2.4, rim);
+  if (near <= 0) return out;
+
+  const apart = smoothstep(1.3, 2.6, nose);
+
+  for (let c = 4; c < COLUMNS - 1; c++) {
+    const joined = mouthColumn(c, rim);
+    const goal = apart > 0 ? lerp(joined, islandColumn(c, Math.max(nose, 1.4), rim), apart) : joined;
+    out[c] = lerp(STRIP_COLUMNS[c], goal, near);
+  }
+
+  return out;
+};
+
+export const sunkBelow = (course: Course, s: number, d: number): number => {
+  const detour = course.detourAt(s);
+
+  return detour ? (SUNK + detour.slackAt(s) * 0.35) * detour.sunkAt(s, d) : 0;
+};
 
 const RELIEF: readonly number[] = [105, 165, 95, 185, 250];
 const WOODED: readonly number[] = [0.4, 0.78, 0.46, 0.3, 0.6];
@@ -227,6 +290,8 @@ export const rillAt = (course: Course, index: number): Rill | null => {
   const chance = biome === Biome.Gorge ? 0.42 : biome === Biome.Forest ? 0.14 : biome === Biome.Ridge ? 0.18 : 0;
   if (hash2(index, seed, 703) > chance) return null;
 
+  if (course.eventAt(middle)) return null;
+
   const side = course.sideRise(middle, 1) > course.sideRise(middle, -1) ? 1 : -1;
   if (course.sideRise(middle, side) < 4 || course.sideSlope(middle, side) < 0.3) return null;
 
@@ -281,6 +346,29 @@ export const fieldGrowth = (course: Course, x: number, z: number, forest: number
 };
 
 const EDGE_FRAME = createFrame();
+const LINE_COLUMNS = new Float64Array(COLUMNS);
+
+const bentHeight = (course: Course, line: number, side: number, beyond: number): number => {
+  const columns = stripColumns(course, line, side, LINE_COLUMNS);
+  let c = 0;
+
+  while (c < COLUMNS - 3 && columns[c + 1] < beyond) {
+    c++;
+  }
+
+  const { x, z, yaw } = course.frameAt(line, EDGE_FRAME);
+  const edge = side > 0 ? course.pavedLeft() : course.pavedRight(line);
+  const across = saturate((beyond - columns[c]) / Math.max(1e-3, columns[c + 1] - columns[c]));
+  const at = (column: number): number => {
+    const lateral = (edge + column) * side;
+    const height = Math.abs(lateral) <= 13 ? course.crossHeight(line, lateral) : course.groundHeight(x - Math.cos(yaw) * lateral, z + Math.sin(yaw) * lateral, line);
+
+    return height - sunkBelow(course, line, lateral);
+  };
+  const near = at(columns[c]);
+
+  return lerp(near, at(columns[c + 1]), across);
+};
 
 export const drawnHeight = (course: Course, x: number, z: number, s: number, d: number): number => {
   const side = d >= 0 ? 1 : -1;
@@ -290,6 +378,7 @@ export const drawnHeight = (course: Course, x: number, z: number, s: number, d: 
 
   const last = STRIP_COLUMNS.length - 2;
   let height = -Infinity;
+  const bent = course.detourAt(s)?.side === side;
 
   if (beyond <= STRIP_COLUMNS[last]) {
     let c = 0;
@@ -301,6 +390,8 @@ export const drawnHeight = (course: Course, x: number, z: number, s: number, d: 
     const across = (beyond - STRIP_COLUMNS[c]) / (STRIP_COLUMNS[c + 1] - STRIP_COLUMNS[c]);
     const row = Math.floor(s);
     const at = (line: number): number => {
+      if (bent) return bentHeight(course, line, side, beyond);
+
       const frame = course.frameAt(line, EDGE_FRAME);
       const edge = side > 0 ? course.pavedLeft() : course.pavedRight(line);
       const { x: fx, z: fz, yaw } = frame;

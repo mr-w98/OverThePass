@@ -10,6 +10,7 @@ type Turns = [number, number, number];
 
 interface Finger {
   slot: number;
+  digit: number;
   splay: number;
   joints: Vector3[];
   bones: number[];
@@ -36,6 +37,18 @@ export interface FingerPose {
   readonly cover: number;
   readonly touch: number;
 }
+
+export interface FreeArm {
+  readonly shoulder: Vector3;
+  readonly wrist: Vector3;
+  readonly hand: Quaternion;
+  readonly pole: Vector3;
+  readonly fingers: Float32Array;
+  readonly loose: Float32Array;
+  share: number;
+}
+
+export type GripSense = (point: Vector3, digit: number) => number;
 
 export interface ArmPose {
   throttle: number;
@@ -171,6 +184,7 @@ export class RiderArm {
   private readonly bindNormal: Vector3;
   private readonly thumbward: Vector3;
   private readonly forward: Vector3;
+  readonly bindDorsal: Vector3;
   private readonly dorsal: Vector3;
   private readonly flex: Vector3;
   private readonly upperFrame: Quaternion;
@@ -184,12 +198,13 @@ export class RiderArm {
   private readonly leverFingers: Finger[];
   private readonly wrapFingers: Finger[];
   private readonly thumb: Finger;
+  private readonly digits: readonly Finger[];
   private readonly grip = new Matrix4();
   private readonly hand = new Matrix4();
   private readonly handInverse = new Matrix4();
-  private readonly handTurn = new Quaternion();
+  readonly handTurn = new Quaternion();
   private readonly upperTurn = new Quaternion();
-  private readonly foreTurn = new Quaternion();
+  readonly foreTurn = new Quaternion();
   private readonly normal = new Vector3();
   private readonly live = new Vector3();
   private lever: Object3D | null = null;
@@ -201,6 +216,7 @@ export class RiderArm {
   private opened = 0;
   private roll = 0;
   private rolled = false;
+  private readonly bent = new Float32Array(15);
 
   constructor(rig: RigSource, readonly sign: number, private readonly bones: RiderSkeleton) {
     const side = (values: readonly number[]): Vector3 => toSide(values, sign > 0);
@@ -220,6 +236,7 @@ export class RiderArm {
     this.thumbward = side(rig.left.thumbward);
     this.forward = side(rig.left.forward);
     this.dorsal = side(rig.left.dorsal);
+    this.bindDorsal = this.dorsal;
     this.flex = new Vector3().crossVectors(this.forward, this.dorsal).negate();
 
     const grip = gripBind(sign);
@@ -244,6 +261,7 @@ export class RiderArm {
     this.thumb = this.createFinger(rig, 1, lever);
     this.leverFingers = [this.createFinger(rig, 2, lever), this.createFinger(rig, 3, lever)];
     this.wrapFingers = [this.createFinger(rig, 4, lever), this.createFinger(rig, 5, lever)];
+    this.digits = [this.thumb, ...this.leverFingers, ...this.wrapFingers];
   }
 
   private createFinger(rig: RigSource, index: number, lever: Vector3): Finger {
@@ -258,6 +276,7 @@ export class RiderArm {
 
     return {
       slot: (index - 1) * 3,
+      digit: index - 1,
       splay: (this.sign < 0 ? left : right) * this.sign,
       joints,
       held,
@@ -531,6 +550,7 @@ export class RiderArm {
 
     for (let i = 0; i < 3; i++) {
       const bend = angles[i] - finger.held[i];
+      this.bent[finger.slot + i] = angles[i];
       this.flexes[finger.slot + i] = bend - before;
       before = bend;
       turnB.setFromAxisAngle(this.flex, bend).premultiply(turnC);
@@ -562,6 +582,81 @@ export class RiderArm {
 
     for (const finger of [this.thumb, ...this.leverFingers, ...this.wrapFingers]) {
       this.poseFinger(finger, finger.open);
+    }
+  }
+
+  free(pose: FreeArm, chest: Quaternion): void {
+    const { share, fingers, loose } = pose;
+    this.shoulder.lerp(pose.shoulder, share);
+    this.wrist.lerp(pose.wrist, share);
+    this.handTurn.slerp(pose.hand, share);
+    this.pole.lerp(pose.pole, share).normalize();
+    pointC.subVectors(this.wrist, this.shoulder);
+    const spare = pointC.length() - (this.upperLength + this.foreLength) * REACH_LIMIT;
+    if (spare > 0) this.shoulder.addScaledVector(pointC.normalize(), spare);
+
+    solveJoint(this.shoulder, this.wrist, this.pole, this.upperLength, this.foreLength, this.elbow);
+    this.normal.subVectors(this.wrist, this.shoulder).cross(this.pole);
+    this.placeLimb(chest);
+    this.bones.place(this.slots.hand, this.handTurn, this.wrist);
+    this.placeTwist();
+
+    for (const finger of this.digits) {
+      const own = loose[finger.digit];
+
+      for (let k = 0; k < 3; k++) {
+        turns[k] = lerp(this.bent[finger.slot + k], fingers[finger.slot + k], own);
+      }
+
+      this.poseFinger(finger, turns, finger.digit === 1 || finger.digit === 2 ? 1 - own : 0);
+    }
+
+    this.gripPress *= 1 - (loose[1] + loose[2] + loose[3] + loose[4]) / 4;
+    this.leverPress *= 1 - Math.max(loose[1], loose[2]);
+  }
+
+  aim(along: Vector3, back: Vector3, out: Quaternion): Quaternion {
+    makeFrame(this.forward, this.dorsal, turnA).invert();
+
+    return makeFrame(along, back, out).multiply(turnA);
+  }
+
+  dorsalAt(share: number, out: Vector3): Vector3 {
+    pointA.copy(this.dorsal).applyQuaternion(this.handTurn);
+
+    return out.copy(this.dorsal).applyQuaternion(this.foreTurn).lerp(pointA, share);
+  }
+
+  curlOnto(sense: GripSense, digit: number, limits: Readonly<Turns>, out: Float32Array): void {
+    const { joints, held, slot } = this.digits[digit];
+    const at = this.live.copy(joints[0]).sub(this.bindWrist).applyQuaternion(this.handTurn).add(this.wrist);
+    let before = 0;
+
+    for (let k = 0; k < 3; k++) {
+      let low = before - 0.35;
+      let high = before + limits[k];
+
+      for (let n = 0; n < 9; n++) {
+        const angle = (low + high) / 2;
+        turnB.setFromAxisAngle(this.flex, angle - held[k]).premultiply(this.handTurn);
+        pointA.subVectors(joints[k + 1], joints[k]).applyQuaternion(turnB);
+        const gap = Math.min(sense(pointB.copy(at).add(pointA), digit), sense(pointB.copy(at).addScaledVector(pointA, 0.5), digit));
+        if (gap > 0) low = angle;
+        else high = angle;
+      }
+
+      turnB.setFromAxisAngle(this.flex, low - held[k]).premultiply(this.handTurn);
+      at.add(pointA.subVectors(joints[k + 1], joints[k]).applyQuaternion(turnB));
+      out[slot + k] = low;
+      before = low;
+    }
+  }
+
+  relax(digit: number, open: number, out: Float32Array): void {
+    const { held, open: relaxed, slot } = this.digits[digit];
+
+    for (let k = 0; k < 3; k++) {
+      out[slot + k] = lerp(held[k], relaxed[k], open);
     }
   }
 

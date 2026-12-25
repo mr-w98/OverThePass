@@ -39,6 +39,7 @@ const SHELTERS = new Set<ModelName>(['shelter', 'shelterb']);
 const inside = (s: number, from: number, to: number): boolean => s >= from && s < to;
 
 const SPAN_LIMIT = 64;
+const REAL_SHELTER = -8.95;
 const HIGH = 0.1;
 const EDGE = 0.04;
 const POST_RADIUS = 0.055;
@@ -131,7 +132,7 @@ class ObstacleWriter {
 }
 
 const stringPoles = (course: Route, layout: PropLayout, from: number, to: number, wires: WireBuilder): void => {
-  const lines = layout.placements.filter((item) => item.model.startsWith('pole'));
+  const lines = layout.placements.filter((item) => item.model.startsWith('pole') && !item.lone);
   const here = createPose();
   const there = createPose();
   const a = new Vector3();
@@ -285,7 +286,7 @@ export const assembleProps = (course: Route, layouts: readonly PropLayout[], fro
 
     if (SHELTERS.has(model)) {
       obstacles.add(placement, pose, 0);
-      shade.roof(s - 12, s + 12);
+      if (placement.d === REAL_SHELTER) shade.roof(s - 12, s + 12);
       shelter = shelterData(pose, model, center);
 
       return;
@@ -293,7 +294,7 @@ export const assembleProps = (course: Route, layouts: readonly PropLayout[], fro
 
     if (model === 'station' && !shelter) shelter = shelterData(pose, model, center);
 
-    shade.add(placement, pose);
+    if (Math.abs(placement.endD - placement.d) <= Math.max(placement.span, 1)) shade.add(placement, pose);
     const id = placement.kind === ObstacleKind.Breakable ? chunk * 512 + i + 1 : 0;
     ids[i] = id;
     obstacles.add(placement, pose, id);

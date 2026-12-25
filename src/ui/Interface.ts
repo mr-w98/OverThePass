@@ -3,7 +3,8 @@ import './screens.css';
 import './settings.css';
 import './hud.css';
 import './inspect.css';
-import type { SettingsStore } from '../core/settings';
+import './chase.css';
+import type { GameSettings, SettingsStore } from '../core/settings';
 import { type DamageState, MapId } from '../core/types';
 import type { Condition } from './condition';
 import { ConditionHud } from './ConditionHud';
@@ -16,13 +17,13 @@ import { Roadway } from './Roadway';
 import { SettingsPanel } from './SettingsPanel';
 import { type TouchChange, TouchPads } from './TouchPads';
 
-export type Screen = 'loading' | 'title' | 'riding' | 'paused' | 'settings' | 'inspect' | 'crashed' | 'arrived' | 'failed';
-export type RideGoal = 'goal' | 'endless' | 'roam';
+export type Screen = 'loading' | 'title' | 'notice' | 'unready' | 'riding' | 'paused' | 'settings' | 'inspect' | 'crashed' | 'arrived' | 'ending' | 'caught' | 'failed';
+export type RideGoal = 'goal' | 'endless' | 'roam' | 'chase';
 export type HintId = 'rearBrake' | 'tuck' | 'recover' | 'pause' | 'look';
 
 export interface InterfaceEvents {
   start(mode: RideGoal): void;
-  preview(map: MapId): void;
+  preview(goal: RideGoal): void;
   look(dx: number, dy: number): void;
   lookAhead(): void;
   resume(): void;
@@ -35,17 +36,25 @@ export interface InterfaceEvents {
   touch(input: TouchChange): void;
   inspect(): void;
   leaveInspect(): void;
+  skipEnding(): void;
 }
 
 const LEGEND_KEYS = 6;
-const MODES: readonly RideGoal[] = ['goal', 'endless', 'roam'];
-const ROAM_ITEM = 2;
-const SETTINGS_ITEM = 3;
+const STARTS: readonly (readonly [RideGoal, string])[] = [
+  ['goal', 'start'],
+  ['endless', 'start-endless'],
+  ['roam', 'start-ridge'],
+  ['chase', 'start-chase'],
+];
+const MODES: readonly RideGoal[] = STARTS.map(([goal]) => goal);
+const ON_TITLE: readonly Screen[] = ['notice', 'unready'];
+const CHASE_BLURB = '공포 추격 · ';
 const LOOK_SLACK = 3;
 const POINTER_REST = 1800;
 const HINT_TIME = 5200;
 const READOUT_INTERVAL = 250;
 const MENU_REST = 280;
+const RESULT_REST = 620;
 const QUIET_KEYS = ['Enter', 'NumpadEnter', 'Space', 'KeyR'];
 
 const HINTS: Record<HintId, [string[], string, string]> = {
@@ -66,11 +75,12 @@ export class Interface {
   private restUntil = 0;
   private shownAt = 0;
   private readonly given = new Set<HintId>();
+  private tip: HintId | null = null;
   private hintTimer = 0;
   private pointerTimer = 0;
 
   private readonly goal = element('goal');
-  private readonly starts = ['start', 'start-endless', 'start-ridge'].map((id) => element(id));
+  private readonly starts = STARTS.map(([, id]) => element(id));
   private readonly body = document.body;
   private readonly status = element('status');
   private readonly loadValue = element('load-value');
@@ -85,8 +95,10 @@ export class Interface {
   private readonly menus = new Map<string, Menu>();
   private readonly roadway: Roadway;
   private readonly settings: SettingsPanel;
+  private readonly briefingBox = element('briefing');
+  private map = MapId.Storm;
 
-  constructor(store: SettingsStore, private readonly events: InterfaceEvents) {
+  constructor(private readonly store: SettingsStore, private readonly events: InterfaceEvents) {
     this.roadway = new Roadway(store.current.graphics.fieldOfView);
     this.settings = new SettingsPanel(this.view('settings'), store, () => {
       this.closeSettings();
@@ -111,11 +123,11 @@ export class Interface {
     this.fillLegend();
     this.bindActions();
     this.bindDevices();
-    this.reflect(store.current.showFps);
+    this.reflect(store.current);
     this.guard();
 
     store.subscribe((next) => {
-      this.reflect(next.showFps);
+      this.reflect(next);
     });
     addEventListener('resize', () => {
       this.roadway.draw(store.current.graphics.fieldOfView);
@@ -129,7 +141,8 @@ export class Interface {
   }
 
   private readonly previewItem = (index: number): void => {
-    if (this.current === 'title' && index < SETTINGS_ITEM) this.events.preview(index === ROAM_ITEM ? MapId.Ridge : MapId.Storm);
+    const goal = MODES[index];
+    if (this.current === 'title' && goal) this.events.preview(goal);
   };
 
   private settle(): void {
@@ -168,14 +181,35 @@ export class Interface {
       element(id).addEventListener('click', action);
     };
 
-    click('start', () => {
-      this.begin('goal');
+    for (const [goal, id] of STARTS) {
+      click(id, () => {
+        this.choose(goal);
+      });
+    }
+
+    click('notice-start', () => {
+      this.store.update({ chaseNotice: true });
+      this.show('title');
+      this.begin('chase');
     });
-    click('start-endless', () => {
-      this.begin('endless');
+    click('notice-gentle', () => {
+      this.store.update({ gentleEnding: !this.store.current.gentleEnding });
     });
-    click('start-ridge', () => {
-      this.begin('roam');
+    click('notice-back', () => {
+      this.returnToTitle('chase');
+    });
+    click('unready-retry', () => {
+      this.show('title');
+      this.begin('chase');
+    });
+    click('unready-back', () => {
+      this.returnToTitle('chase');
+    });
+    click('caught-again', () => {
+      this.restart();
+    });
+    click('skip', () => {
+      this.events.skipEnding();
     });
     click('resume', () => {
       this.events.resume();
@@ -319,6 +353,16 @@ export class Interface {
       return;
     }
 
+    if (this.current === 'ending') {
+      if (['KeyM', 'KeyF', 'Tab'].includes(event.code) || /^F\d/.test(event.code)) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat && !this.resting && ['Enter', 'NumpadEnter', 'Space', 'Escape'].includes(event.code)) this.events.skipEnding();
+
+      return;
+    }
+
     if (event.code === 'KeyB' && ['riding', 'paused', 'crashed', 'arrived', 'inspect'].includes(this.current)) {
       event.preventDefault();
       event.stopPropagation();
@@ -384,6 +428,23 @@ export class Interface {
     if (this.current === 'settings') this.closeSettings();
     else if (this.current === 'inspect') this.events.leaveInspect();
     else if (this.current === 'paused') this.events.resume();
+    else if (this.current === 'notice' || this.current === 'unready') this.returnToTitle('chase');
+  }
+
+  private returnToTitle(goal: RideGoal): void {
+    this.mode = goal;
+    this.show('title');
+  }
+
+  private choose(goal: RideGoal): void {
+    if (goal !== 'chase' || this.store.current.chaseNotice) {
+      this.begin(goal);
+
+      return;
+    }
+
+    this.mode = goal;
+    this.show('notice');
   }
 
   private begin(mode: RideGoal): void {
@@ -409,6 +470,7 @@ export class Interface {
     this.ridden = 0;
     this.milestone.reset();
     this.hud.reset();
+    this.endBriefing();
   }
 
   private openSettings(): void {
@@ -419,11 +481,14 @@ export class Interface {
   private closeSettings(): void {
     this.show(this.returnTo);
     const menu = this.menus.get(this.returnTo);
-    menu?.select(SETTINGS_ITEM);
+    menu?.selectMatching('[data-open="settings"]');
   }
 
-  private reflect(showFps: boolean): void {
+  private reflect({ showFps, gentleEnding }: Readonly<GameSettings>): void {
     this.body.dataset.fps = String(showFps);
+    const gentle = element('notice-gentle');
+    gentle.setAttribute('aria-pressed', String(gentleEnding));
+    (gentle.querySelector('small') as HTMLElement).textContent = gentleEnding ? '켬' : '끔';
   }
 
   private guard(): void {
@@ -458,6 +523,8 @@ export class Interface {
   }
 
   get backdrop(): Screen {
+    if (ON_TITLE.includes(this.current)) return 'title';
+
     return this.current === 'settings' ? this.returnTo : this.current;
   }
 
@@ -472,11 +539,11 @@ export class Interface {
     if (screen !== 'riding') this.milestone.clear();
     if (screen === 'paused') element('ridden').textContent = this.ridden >= 0.1 ? this.ridden.toFixed(1) + ' km 달렸습니다' : '';
 
-    if (screen === 'inspect' || screen === 'title') this.hud.dismiss();
+    if (screen === 'inspect' || screen === 'title' || screen === 'ending') this.hud.dismiss();
 
-    const interrupting = this.current === 'riding' && (screen === 'crashed' || screen === 'arrived');
+    const interrupting = (this.current === 'riding' && (screen === 'crashed' || screen === 'arrived')) || screen === 'ending' || screen === 'caught';
     this.shownAt = performance.now();
-    this.restUntil = interrupting ? this.shownAt + MENU_REST : 0;
+    this.restUntil = interrupting ? this.shownAt + (screen === 'caught' ? RESULT_REST : MENU_REST) : 0;
     this.current = screen;
     this.setLeaving(false);
     this.body.dataset.screen = screen;
@@ -526,20 +593,50 @@ export class Interface {
   }
 
   damage(damage: Readonly<DamageState>, elapsed: number): void {
+    if (this.current === 'ending' || this.current === 'caught') return;
+
     this.hud.update(damage, elapsed);
   }
 
   setMap(map: MapId): void {
     const ridge = map === MapId.Ridge;
+    this.map = map;
     this.body.dataset.map = map;
-    this.goal.textContent = ridge ? '능선을 넘어 들판으로 내려가세요' : '고개 너머 쉼터에 정차하세요';
+    this.setAim(null);
     element('view').setAttribute('aria-label', ridge ? '해 질 녘 능선을 달리는 1인칭 주행 화면' : '비 내리는 고갯길을 달리는 1인칭 주행 화면');
     (element('recover').firstElementChild as HTMLElement).textContent = ridge ? '안전한 자리로 돌아가기' : '도로로 돌아가기';
+  }
+
+  setAim(goal: RideGoal | null): void {
+    const place = this.map === MapId.Ridge ? '능선을 넘어 들판으로 내려가세요' : '고개 너머 쉼터에 정차하세요';
+    this.goal.textContent = goal === 'chase' ? '브레이크를 잡으면 가까워집니다' : place;
+    this.body.toggleAttribute('data-chase', goal === 'chase');
+  }
+
+  brief(): void {
+    this.briefingBox.classList.add('shown');
+  }
+
+  endBriefing(): void {
+    this.briefingBox.classList.remove('shown');
+  }
+
+  caught(km: number, best: number, record: boolean): void {
+    element('caught-distance').textContent = km.toFixed(2) + ' km';
+    element('caught-best').textContent = best.toFixed(2) + ' km';
+    this.body.toggleAttribute('data-record', record);
+    this.show('caught');
+    this.announce(`한 사람 더. ${km.toFixed(2)} km 달아났습니다`);
+  }
+
+  setChaseBest(km: number): void {
+    element('chase-best').textContent = CHASE_BLURB + (km >= 0.1 ? `최고 ${km.toFixed(1)} km` : '붙잡힐 때까지');
   }
 
   notice(text: string): void {
     if (this.current !== 'riding') return;
 
+    this.tip = null;
     this.hintBox.replaceChildren(text);
     this.showHint();
     this.announce(text);
@@ -562,11 +659,20 @@ export class Interface {
     const touch = this.body.dataset.input === 'touch';
     if (touch && !touchText) return;
 
+    this.tip = id;
     this.hintBox.replaceChildren(...(touch ? [touchText] : [...createKeys(keys), name]));
     this.showHint();
   }
 
+  withdrawHint(): void {
+    if (!this.tip) return;
+
+    this.given.delete(this.tip);
+    this.clearHint();
+  }
+
   clearHint(): void {
+    this.tip = null;
     window.clearTimeout(this.hintTimer);
     this.hintBox.classList.remove('shown');
   }

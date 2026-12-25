@@ -22,6 +22,8 @@ export class DuskWeather implements Climate {
     shelter: 0,
     clearing: 1,
     dusk: 1,
+    gloom: 0,
+    flash: 0,
   };
 
   readonly visualWind = new Vector3();

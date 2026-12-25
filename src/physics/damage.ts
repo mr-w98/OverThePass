@@ -10,6 +10,8 @@ export const totalDamage = (damage: DamageState): number => {
     damage.gauge * 0.12 +
     damage.leverLeft * 0.1 +
     damage.leverRight * 0.12 +
+    damage.mirrorLeft * 0.04 +
+    damage.mirrorRight * 0.04 +
     damage.indicatorLeft * 0.05 +
     damage.indicatorRight * 0.05 +
     damage.headlight * 0.12 +

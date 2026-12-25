@@ -166,9 +166,15 @@ export interface ClipData {
   marks: number[];
 }
 
+export const GUEST_PARAMS = ['part', 'smother', 'still', 'veilLeft', 'veilRight', 'bare', 'press', 'rev', 'away'] as const;
+
+export type GuestParam = (typeof GUEST_PARAMS)[number];
+
 export type SoundMessage =
   | { type: 'controls'; values: Float32Array }
   | { type: 'clip'; clip: ClipData }
   | { type: 'break'; strength: number; hardness: number; pan: number }
   | { type: 'reset' }
+  | { type: 'guest'; present: boolean }
+  | { type: 'calm' }
   | { type: 'sync'; id: number };

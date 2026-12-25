@@ -111,6 +111,9 @@ void main() {
   if (cover < 0.004) discard;
 
   vec3 color = mix(vec3(0.12, 0.125, 0.12), vec3(0.09, 0.055, 0.035), textureLod(uNoise, vUv * 0.21, 0.0).g * 0.6) * (uAmbientSky + uSunColor * 0.25);
+#ifdef CHASE
+  color += vec3(0.12, 0.115, 0.105) * lampLight(normalize(cameraPosition - vPosition), vPosition);
+#endif
   outColor = vec4(applyStorm(color, vPosition), cover);
 }
 `;

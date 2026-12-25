@@ -2,6 +2,7 @@ import { DataTexture, FogExp2, LinearFilter, LinearMipmapLinearFilter, type Mate
 import type { WeatherState } from '../core/types';
 import { hash2, lerp, saturate } from '../core/math';
 import { SUN_PATH } from '../world/terrain/landLight';
+import { LAMP_SURFACE, LAMPS, lampUniforms } from './lamps';
 
 const NOISE_SIZE = 256;
 
@@ -112,20 +113,41 @@ export const atmosphere = {
   uBikeMap: { value: null as Texture | null },
   uBikeMatrix: { value: new Matrix4() },
   uBikeReady: { value: 0 },
+  uGloom: { value: 0 },
+  uRear: { value: new Vector4(0, 0.84, 0, 0) },
+  uScud: { value: 0 },
+  uRedMist: { value: new Vector3() },
+  uFlash: { value: new Vector4(0, 1, 0, 0) },
+  uLowland: { value: new Vector4() },
+  ...lampUniforms,
 };
 
 type Defined = Material & { defines?: Record<string, unknown> };
 
 const skylit = new Set<Defined>();
+const haunted = new Set<Defined>();
 let duskNow = 0;
+let chaseNow = false;
 
 const underSky = (material: Defined): void => {
   material.defines = { ...material.defines, DUSK: duskNow };
+  if (chaseNow) material.defines.CHASE = 1;
   skylit.add(material);
   material.addEventListener('dispose', () => {
     skylit.delete(material);
   });
 };
+
+export const underChase = (material: Material): void => {
+  const defined = material as Defined;
+  if (chaseNow) defined.defines = { ...defined.defines, HAUNTED: 1 };
+  haunted.add(defined);
+  material.addEventListener('dispose', () => {
+    haunted.delete(defined);
+  });
+};
+
+export const isChased = (): boolean => chaseNow;
 
 export class SkyMaterial extends ShaderMaterial {
   constructor(parameters: ShaderMaterialParameters) {
@@ -134,13 +156,37 @@ export class SkyMaterial extends ShaderMaterial {
   }
 }
 
-export const turnSky = (dusk: boolean): void => {
+export const turnSky = (dusk: boolean, chase: boolean): void => {
   duskNow = dusk ? 1 : 0;
+  chaseNow = chase;
 
   for (const material of skylit) {
-    if (!material.defines || material.defines.DUSK === duskNow) continue;
+    const { defines } = material;
+    const chased = defines?.CHASE !== undefined;
+    if (!defines || (defines.DUSK === duskNow && chased === chaseNow)) continue;
 
-    material.defines.DUSK = duskNow;
+    defines.DUSK = duskNow;
+
+    if (chaseNow) {
+      defines.CHASE = 1;
+    } else {
+      delete defines.CHASE;
+    }
+
+    material.needsUpdate = true;
+  }
+
+  for (const material of haunted) {
+    if ((material.defines?.HAUNTED !== undefined) === chase) continue;
+
+    material.defines = { ...material.defines };
+
+    if (chase) {
+      material.defines.HAUNTED = 1;
+    } else {
+      delete material.defines.HAUNTED;
+    }
+
     material.needsUpdate = true;
   }
 };
@@ -167,6 +213,13 @@ const float uDusk = float(DUSK);
 #else
 uniform float uDusk;
 #endif
+#ifdef CHASE
+uniform float uScud;
+uniform vec3 uRedMist;
+uniform vec4 uFlash;
+uniform vec4 uLowland;
+#endif
+${LAMPS}
 `;
 
 export const ATMOSPHERE_FUNCTIONS = /* glsl */ `
@@ -243,9 +296,29 @@ vec3 wetSky(vec3 dir) {
   float toward = max(dot(dir, uSunDirection), 0.0);
   float veil = mix(0.55, 1.0, mass);
   sky += uSunColor * (0.32 * toward * toward + 0.6 * pow(toward, 9.0) + 1.6 * pow(toward, 90.0) * veil) * veil;
+#ifdef CHASE
+  float lit = max(dot(dir, uFlash.xyz), 0.0);
+  sky *= 1.0 + uFlash.w * (0.35 + 2.4 * lit * lit * lit * mass);
+#endif
 
   return sky;
 }
+
+#ifdef CHASE
+vec3 nightSky(vec3 dir) {
+  vec3 sky = wetSky(dir);
+  float up = max(dir.y, 0.0);
+  vec2 plane = dir.xz / (up + 0.09);
+  float torn = textureLod(uNoise, plane * vec2(0.031, 0.043) + uFogDrift * 0.0011, 0.0).r * 0.62 + textureLod(uNoise, plane * vec2(0.097, 0.127) + uFogDrift * 0.0017 + 0.21, 0.0).g * 0.38;
+  float cover = smoothstep(0.4, 0.62, torn) * smoothstep(0.0, 0.06, up) * (1.0 - smoothstep(0.3, 0.75, up));
+  float rim = smoothstep(0.4, 0.49, torn) * (1.0 - smoothstep(0.49, 0.6, torn)) * smoothstep(0.02, 0.1, up);
+
+  sky = sky * (1.0 + uScud * (0.26 * rim - 0.52 * cover)) + uRedMist * exp(-up * 24.0);
+  if (uBolt.w > 0.0) sky += boltSky(up, smoothstep(0.36, 0.68, torn));
+
+  return sky;
+}
+#endif
 
 vec3 stormSky(vec3 dir) {
   vec3 sky;
@@ -253,15 +326,23 @@ vec3 stormSky(vec3 dir) {
   if (uDusk > 0.5) {
     sky = duskSky(dir);
   } else {
+#ifdef CHASE
+    sky = nightSky(dir);
+#else
     sky = wetSky(dir);
+#endif
   }
 
   return sky;
 }
 
 vec3 wetHaze(vec3 dir) {
+#ifdef CHASE
+  vec3 haze = nightSky(normalize(vec3(dir.x, max(dir.y, 0.02), dir.z)));
+#else
   vec3 flatDir = normalize(vec3(dir.x, max(dir.y, 0.015) * 0.8 + 0.05, dir.z));
   vec3 haze = wetSky(flatDir);
+#endif
   float below = clamp(-dir.y * 2.2, 0.0, 1.0);
 
   return haze * mix(1.0, 0.8, below) * mix(1.0, 0.84, uCanopy);
@@ -294,6 +375,9 @@ float wetExtinction(vec3 origin, vec3 ray, float range) {
   float reach = min(range, 240.0);
   float banks = 0.0;
   float ceiling = 0.0;
+#ifdef CHASE
+  float lying = 0.0;
+#endif
 
   for (int i = 0; i < 3; i++) {
     float t = i == 0 ? 0.2 : (i == 1 ? 0.5 : 0.86);
@@ -303,12 +387,20 @@ float wetExtinction(vec3 origin, vec3 ray, float range) {
     float fine = textureLod(uNoise, q * 0.0166015625 + 0.21, 1.0).g;
     banks += (wide * 0.72 + fine * 0.28) * (i == 1 ? 0.4 : 0.3);
     ceiling += smoothstep(3.0, 30.0, p.y - origin.y + 1.4) * (i == 1 ? 0.4 : 0.3);
+#ifdef CHASE
+    float rise = p.y - uLowland.x - dot(uLowland.yz, p.xz - cameraPosition.xz);
+    lying += exp(-max(rise, 0.0) * 0.62) * smoothstep(0.4, 0.66, wide * 0.5 + fine * 0.5) * (i == 1 ? 0.4 : 0.3);
+#endif
   }
 
   float varied = mix(0.42, 1.62, smoothstep(0.22, 0.8, banks));
   float opened = range - 7.0 * (1.0 - exp(-range / 14.0));
 
+#ifdef CHASE
+  return (uFogDensity * (mix(0.8, varied, 0.7) + ceiling * mix(1.0, 3.4, uStorm)) + uLowland.w * lying) * opened;
+#else
   return uFogDensity * (varied + ceiling * mix(1.0, 3.4, uStorm)) * opened;
+#endif
 }
 
 float stormExtinction(vec3 origin, vec3 ray, float range) {
@@ -365,11 +457,19 @@ ${ATMOSPHERE_FUNCTIONS}
 
   ShaderChunk.fog_fragment = /* glsl */ `
 #ifdef USE_FOG
+#if defined(CHASE) && defined(HUNTED)
+float outlined = uBehind * max(tailStop() * 0.86 * (1.0 - smoothstep(22.0, 27.0, distance(vStormPosition, uTail.xyz))), 0.62 * (1.0 - smoothstep(8.0, 17.0, distance(vStormPosition, uTail.xyz))));
+gl_FragColor.rgb = mix(applyStorm(gl_FragColor.rgb, vStormPosition), gl_FragColor.rgb, outlined);
+#else
 gl_FragColor.rgb = applyStorm(gl_FragColor.rgb, vStormPosition);
+#endif
 #endif
 `;
 
   ShaderChunk.lights_pars_begin += /* glsl */ `
+#if defined( CHASE ) && ! defined( USE_FOG )
+${LAMPS}
+#endif
 #ifdef SUNLIT
 #ifndef USE_FOG
 uniform float uDusk;
@@ -399,6 +499,8 @@ gArrival = sunArrival( cameraPosition + geometryPosition * mat3( viewMatrix ) );
 directLight.color *= gArrival;
 #endif`,
   );
+
+  ShaderChunk.lights_fragment_end += LAMP_SURFACE;
 
   ShaderChunk.lights_fragment_maps += /* glsl */ `
 #if defined( SUNLIT ) && defined( USE_ENVMAP ) && defined( STANDARD )
@@ -458,8 +560,15 @@ const lift = (out: Vector3, target: readonly number[], t: number): Vector3 => {
   return out.set(lerp(out.x, target[0], t), lerp(out.y, target[1], t), lerp(out.z, target[2], t));
 };
 
+const clearNight = (): void => {
+  atmosphere.uGloom.value = 0;
+  atmosphere.uScud.value = 0;
+  atmosphere.uFlash.value.w = 0;
+};
+
 export const updateAtmosphere = (weather: WeatherState, wind: Vector3, drift: Vector3): void => {
   const clear = weather.clearing;
+  clearNight();
 
   atmosphere.uDusk.value = 0;
   atmosphere.uTime.value = weather.time;
@@ -479,6 +588,7 @@ export const updateAtmosphere = (weather: WeatherState, wind: Vector3, drift: Ve
   mixInto(atmosphere.uSunColor.value, [0.14, 0.135, 0.12], [2.5, 1.95, 1.25], clear);
   lift(mixInto(atmosphere.uAmbientSky.value, [0.55, 0.58, 0.53], [0.41, 0.44, 0.41], weather.storm), [0.68, 0.7, 0.7], clear * 0.8);
   mixInto(atmosphere.uAmbientGround.value, [0.1, 0.1, 0.075], [0.16, 0.14, 0.1], clear);
+  atmosphere.uGloom.value = weather.gloom;
 };
 
 export const duskAtmosphere = (weather: WeatherState, wind: Vector3, drift: Vector3, sun: Vector3): void => {
@@ -498,4 +608,5 @@ export const duskAtmosphere = (weather: WeatherState, wind: Vector3, drift: Vect
   atmosphere.uSunDirection.value.copy(sun);
   atmosphere.uAmbientSky.value.set(0.335, 0.375, 0.448);
   atmosphere.uAmbientGround.value.set(0.124, 0.106, 0.085);
+  clearNight();
 };

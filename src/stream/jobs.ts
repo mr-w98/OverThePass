@@ -24,6 +24,7 @@ export interface JobRequest {
   map: MapId;
   epoch: number;
   seed: number;
+  trial: number;
   kind: string;
   params: JobSpan;
 }

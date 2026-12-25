@@ -29,6 +29,7 @@ export class WorldStream {
   private counter = 0;
   private epoch = 0;
   private map = MapId.Storm;
+  private trial = 0;
 
   constructor(private seed: number) {
     const threads = clamp(Math.floor((navigator.hardwareConcurrency || 4) / 2), 1, 4);
@@ -55,8 +56,9 @@ export class WorldStream {
     return this.queue.length + this.active.size;
   }
 
-  reseed(seed: number, map = this.map): void {
+  reseed(seed: number, map = this.map, trial = 0): void {
     this.seed = seed;
+    this.trial = trial;
     this.map = map;
     this.epoch++;
 
@@ -68,7 +70,7 @@ export class WorldStream {
   run<R>(kind: string, params: JobSpan, priority = 0): Promise<R> {
     return new Promise<R>((resolve, reject) => {
       this.queue.push({
-        request: { id: ++this.counter, map: this.map, epoch: this.epoch, seed: this.seed, kind, params },
+        request: { id: ++this.counter, map: this.map, epoch: this.epoch, seed: this.seed, trial: this.trial, kind, params },
         priority,
         retried: false,
         resolve: resolve as (value: unknown) => void,

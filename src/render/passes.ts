@@ -1,5 +1,6 @@
 import { ShaderChunk } from 'three';
 import { LENS_COMPOSITE } from '../fx/lensComposite';
+import { PANE_FAULTS } from './pane';
 
 const LINEAR_DEPTH = /* glsl */ `
 float toLinear(float raw) {
@@ -473,6 +474,52 @@ uniform vec3 uGradeLow;
 uniform vec3 uGradeMiddle;
 uniform vec3 uGradeHigh;
 ${FLARE}
+#ifdef JOLT
+uniform vec4 uJolt;
+uniform float uJoltClear;
+uniform float uBleach;
+uniform vec4 uVisor;
+uniform float uTunnel;
+uniform sampler2D uNoise;
+
+vec3 joltScene(vec2 uv, float blur) {
+  vec2 at = clamp(uv, vec2(0.002), vec2(0.998));
+  vec4 near = textureLod(uCockpit, at, blur);
+  near.a = min(near.a, 1.0);
+
+  return textureLod(uSoft, at, blur * 0.75).rgb * (1.0 - near.a) + near.rgb;
+}
+${PANE_FAULTS}
+#endif
+
+#ifdef JOLT
+vec3 insideVisor(vec3 color, vec2 uv, float aspect) {
+  vec2 heart = (uv - vec2(0.5, 0.6)) * vec2(aspect * 0.6, 1.0);
+  float away = length(heart);
+
+  if (uVisor.x > 0.004) {
+    vec2 metres = uv * vec2(aspect, 1.0);
+    float patchy = textureLod(uNoise, metres * 0.21 + vec2(0.17, uVisor.y * 0.013), 1.0).r;
+    float bowl = abs(uv.x - 0.5) * 2.0;
+    float brim = uVisor.x * (0.3 + 0.5 * bowl * bowl) - 0.05;
+    float under = brim - uv.y + (patchy - 0.5) * 0.09;
+    float sheet = smoothstep(-0.07, 0.17, under) * smoothstep(0.0, 0.2, uVisor.x) * smoothstep(0.17, 0.36, away);
+
+    if (sheet > 0.004) {
+      vec4 near = textureLod(uCockpit, uv, 5.0);
+      near.a = min(near.a, 1.0);
+      vec3 dim = textureLod(uSoft, uv, 5.0).rgb * (1.0 - near.a) + near.rgb;
+      vec3 around = textureLod(uSoft, vec2(mix(0.5, uv.x, 0.45), 0.5), 6.0).rgb;
+      vec3 milk = dim * 0.8 + around * 0.34 + vec3(0.0056, 0.0072, 0.0066);
+      color = mix(color, milk, sheet * 0.72);
+    }
+  }
+
+  vec2 rim = pow(abs(uv - 0.5) * 2.0, vec2(1.7));
+
+  return color * (1.0 - uVisor.z * smoothstep(0.6, 1.34, length(rim)));
+}
+#endif
 
 float grain(vec2 p, float t) {
   return fract(sin(dot(p + fract(t) * 61.7, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
@@ -497,21 +544,73 @@ void main() {
   float softness = smoothstep(0.7, 1.15, radius) * 1.3 + uDaze * 2.4;
   world = mix(world, textureLod(uSoft, vUv, 0.8 + softness).rgb, clamp(softness * 0.5, 0.0, 0.92));
 
+#ifdef JOLT
+  if (uTunnel > 0.01) {
+    vec2 outward = vUv - vec2(0.5, 0.6);
+    float far = uTunnel * smoothstep(0.17, 0.64, length(outward * vec2(aspect * 0.6, 1.0)));
+
+    if (far > 0.01) {
+      vec3 rushing = vec3(0.0);
+      float loose = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+
+      for (int i = 0; i < 6; i++) {
+        rushing += textureLod(uSoft, vUv - outward * (float(i) + loose - 2.5) * 0.034 * far, 0.6 + far).rgb;
+      }
+
+      world = mix(world, rushing / 6.0, min(far * 1.9, 0.94));
+    }
+  }
+#endif
+
   vec4 effects = textureLod(uEffects, vUv + uEffectsJitter, 0.0);
   world = world * (1.0 - min(effects.a, 1.0)) + effects.rgb;
 
   vec4 cockpit = textureLod(uCockpit, vUv, uDaze * 2.0);
   vec3 color = world * (1.0 - min(cockpit.a, 1.0)) + cockpit.rgb;
+#ifdef JOLT
+  float joltFar = 0.0;
+
+  if (uJolt.z + uJolt.w > 0.001) {
+    vec2 heart = (vUv - vec2(0.5, 0.62)) * vec2(aspect * 0.6, 1.0);
+    joltFar = smoothstep(mix(-0.32, 0.09, uJoltClear), mix(0.2, 0.6, uJoltClear), length(heart));
+    float lost = clamp(uJolt.z * joltFar, 0.0, 1.0);
+
+    if (lost > 0.004) {
+      float blur = 0.4 + 2.3 * lost;
+      vec2 apart = uJolt.xy * (0.35 + 0.65 * joltFar);
+      float loose = grain(gl_FragCoord.xy, 0.37) * 0.3;
+      vec3 first = joltScene(vUv + apart * (0.7 + loose), blur) + joltScene(vUv + apart * (1.0 + loose), blur) + joltScene(vUv + apart * (1.3 + loose), blur);
+      vec3 second = joltScene(vUv - apart * (0.28 - loose), blur) + joltScene(vUv - apart * (0.55 - loose), blur);
+      vec3 doubled = first * 0.19 + second * 0.215;
+      color = mix(color, doubled, min(lost * 1.7, 0.86));
+    }
+  }
+#endif
   color = applyLens(color, vUv, aspect);
+#ifdef JOLT
+  if (uPaneSpot.z > 0.004) color = faultedPane(color, vUv, aspect);
+  if (uVisor.x + uVisor.z > 0.002) color = insideVisor(color, vUv, aspect);
+#endif
 
   vec3 veil = textureLod(uSoft, vUv, 5.0).rgb;
   color = color * 0.965 + veil * 0.045 + sunFlare(vUv, aspect);
 
   color *= mix(1.0, 0.74, smoothstep(0.5, 1.12, radius));
+#ifdef JOLT
+  color *= 1.0 - uJolt.w * mix(0.7, 1.35, joltFar);
+#endif
   float adaptation = clamp(exp2((uGrade.y - textureLod(uAdapted, vec2(0.5), 0.0).r) * 0.42), uGrade.z, 1.75);
+#ifdef JOLT
+  color *= 1.0 - 0.52 * uBleach - uVisor.w;
+#endif
   color = AgXToneMapping(color * uExposure * adaptation);
 
   float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+#ifdef JOLT
+  vec3 bleached = luma * vec3(0.87, 0.98, 1.1);
+  bleached = mix(bleached, bleached * bleached * (3.0 - 2.0 * bleached), 0.55);
+  color = mix(color, bleached, 0.8 * uBleach);
+#endif
   color = mix(vec3(luma), color, uGrade.x);
   color = mix(color, color * color * (3.0 - 2.0 * color), 0.42);
   color = max(color, 0.0);

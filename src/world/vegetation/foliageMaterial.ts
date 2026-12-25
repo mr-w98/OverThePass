@@ -151,6 +151,9 @@ ${FEATHER}
 void main() {
   if (dissolved(vShown)) discard;
 
+#ifdef CHASE
+  gPlace = vPlace;
+#endif
   gSunlit = sunReach(vPlace);
   vec3 view = normalize(cameraPosition - vPlace);
   vec3 normal = normalize(vNormal);
@@ -316,6 +319,9 @@ out vec4 outColor;
 uniform sampler2D uAtlas;
 uniform sampler2D uAtlasData;
 ${ATMOSPHERE_PARS}
+#ifdef CHASE
+${ATMOSPHERE_FUNCTIONS}
+#endif
 ${LAND_LIGHT}
 ${DITHER}
 ${FEATHER}
@@ -346,6 +352,9 @@ void main() {
   float alpha = mix(one.a, two.a, blend);
   if (alpha < feather(1.0)) discard;
 
+#ifdef CHASE
+  gPlace = vPlace.xyz;
+#endif
   gSunlit = crownReach(dot(mix(one.rgb, two.rgb, blend), vec3(0.3, 0.6, 0.1)));
 
   float share = blend * two.a / max(mix(one.a, two.a, blend), 0.01);
@@ -355,7 +364,11 @@ void main() {
   vec3 albedo = mix(one.rgb, two.rgb, share) * vTint * mix(1.0, 0.72, uFilm);
   vec3 color = albedo * (landLight(normal, LIT) + leafGlow(normal, vToward, LIT) * vec3(1.0, 0.94, 0.5) * GLOW * vLeafy);
 
+#ifdef CHASE
+  outColor = vec4(mix(stormHaze(normalize(vPlace.xyz - cameraPosition)), color, vVeil.a), 1.0);
+#else
   outColor = vec4(mix(vVeil.rgb, color, vVeil.a), 1.0);
+#endif
 }
 `;
 
@@ -409,6 +422,9 @@ ${DITHER}
 void main() {
   if (dissolved(vShown)) discard;
 
+#ifdef CHASE
+  gPlace = vPlace;
+#endif
   gSunlit = sunReach(vPlace);
   vec3 normal = normalize(vNormal);
   vec3 dx = dFdx(vPlace);

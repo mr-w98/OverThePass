@@ -1,5 +1,6 @@
 import { AddEquation, BufferAttribute, CustomBlending, DynamicDrawUsage, GLSL3, HalfFloatType, InstancedBufferGeometry, InstancedInterleavedBuffer, InterleavedBufferAttribute, LinearFilter, MaxEquation, Mesh, OneFactor, OrthographicCamera, RGBAFormat, RawShaderMaterial, type Texture, Vector2, Vector4, WebGLRenderTarget, type WebGLRenderer } from 'three';
-import { Random, clamp, lerp, saturate } from '../core/math';
+import { felt, Spill, type VisorSpill } from '../chase/feel/felt';
+import { Random, clamp, lerp, saturate, smoothstep } from '../core/math';
 import { Quality, type RideState, type WeatherState } from '../core/types';
 import { atmosphere } from '../render/atmosphere';
 import { FullscreenPass } from '../render/fullscreen';
@@ -18,9 +19,22 @@ interface Drop {
   stretch: number;
   seed: number;
   travelled: number;
+  fling: number;
 }
 
 const MAX_DROPS = 96;
+const SPARE_DROPS = 32;
+const ALL_DROPS = MAX_DROPS + SPARE_DROPS;
+const WIPE_TIME = 0.15;
+const WIPE_REACH = 0.52;
+const WIPE_HEIGHT = 0.7;
+const WIPE_SLANT = 0.42;
+const FINGERS = [
+  [-0.06, 0.1, 0.78, 0.0165],
+  [-0.024, 0.02, 0.96, 0.0195],
+  [0.013, 0, 1, 0.0205],
+  [0.05, 0.07, 0.88, 0.018],
+] as const;
 const MAX_STAMPS = 96;
 const STRIDE = 8;
 const CENTER_X = 0.5;
@@ -218,13 +232,14 @@ export class LensRain {
   private readonly random = new Random(5519);
   private readonly drops: Drop[] = [];
   private readonly aspect = { value: 16 / 9 };
-  private readonly dropBatch = new BeadBatch(MAX_DROPS, this.aspect, false);
+  private readonly dropBatch = new BeadBatch(ALL_DROPS, this.aspect, false);
   private readonly stampBatch = new BeadBatch(MAX_STAMPS, this.aspect, true);
   private readonly filmPass: FullscreenPass;
   private readonly surfacePass: FullscreenPass;
   private readonly veil = new Vector4(0.13, 0.41, 0.77, 0.19);
   private readonly air = new Vector4();
   private readonly keep = new Vector2(1, 1);
+  private readonly brush = { side: 1, power: 0, time: WIPE_TIME };
   private limit = 60;
   private flip = 0;
   private birthDebt = 0;
@@ -235,8 +250,8 @@ export class LensRain {
   private blank = false;
 
   constructor(quality: Quality) {
-    for (let i = 0; i < MAX_DROPS; i++) {
-      this.drops.push({ active: false, x: 0, y: 0, radius: 0, vx: 0, vy: 0, age: 0, fade: 1, hold: 0, stretch: 1, seed: 0, travelled: 0 });
+    for (let i = 0; i < ALL_DROPS; i++) {
+      this.drops.push({ active: false, x: 0, y: 0, radius: 0, vx: 0, vy: 0, age: 0, fade: 1, hold: 0, stretch: 1, seed: 0, travelled: 0, fling: 0 });
     }
 
     this.filmPass = new FullscreenPass(FILM, {
@@ -272,7 +287,7 @@ export class LensRain {
     this.blank = true;
     this.drawn = false;
 
-    for (let i = this.limit; i < MAX_DROPS; i++) {
+    for (let i = this.limit; i < ALL_DROPS; i++) {
       this.drops[i].active = false;
     }
   }
@@ -299,6 +314,12 @@ export class LensRain {
     const step = Math.min(Math.max(dt, 0), 0.05);
     this.clock += step;
     this.breed(state, weather, step, splash);
+
+    for (const spill of felt.spills) {
+      this.spill(spill);
+    }
+
+    this.wipe(step);
     this.move(state, weather, step);
     this.merge();
     this.spread(state, weather, step);
@@ -392,6 +413,152 @@ export class LensRain {
     drop.stretch = 1;
     drop.seed = random.next();
     drop.travelled = 0;
+    drop.fling = 0;
+  }
+
+  private wipe(dt: number): void {
+    const { brush, random, drops } = this;
+    if (brush.time >= WIPE_TIME) return;
+
+    const aspect = this.aspect.value;
+    const { side, power } = brush;
+    const from = brush.time / WIPE_TIME;
+    brush.time += dt;
+    const to = Math.min(1, brush.time / WIPE_TIME);
+    const angle = side > 0 ? Math.PI + WIPE_SLANT : -WIPE_SLANT;
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    const start = side > 0 ? WIPE_REACH : aspect - WIPE_REACH;
+
+    const place = (share: number, off: number): [number, number] => {
+      const along = share * (WIPE_REACH + 0.08);
+      const bow = off + 0.035 * Math.sin(share * Math.PI) - 0.02 * share;
+
+      return [start + dx * along - dy * bow, WIPE_HEIGHT + dy * along + dx * bow];
+    };
+
+    const marks = Math.ceil(((to - from) * (WIPE_REACH + 0.08)) / 0.0065);
+
+    for (let finger = 0; finger < FINGERS.length; finger++) {
+      const [off, late, soon, girth] = FINGERS[finger];
+
+      for (let i = 0; i < marks; i++) {
+        const share = lerp(from, to, i / marks);
+        if (share < late || share > soon) continue;
+
+        const swell = smoothstep(late, late + 0.12, share) * (1 - 0.6 * smoothstep(soon - 0.25, soon, share));
+        const [x, y] = place(share, off * (1 + 0.35 * share) + 0.0022 * Math.sin(share * 23 + finger * 2));
+        this.stampBatch.push(x, y, girth * (0.55 + 0.45 * swell) * (0.85 + 0.3 * power), angle, 1.5, 1.05 + 0.35 * swell, 0, 0.2 + finger * 0.13);
+      }
+    }
+
+    const [hx, hy] = place(to, 0);
+
+    for (const drop of drops) {
+      if (!drop.active) continue;
+
+      const ahead = (drop.x - hx) * dx + (drop.y - hy) * dy;
+      const off = Math.abs((drop.x - hx) * -dy + (drop.y - hy) * dx);
+      if (off > 0.085 || ahead < -0.16 || ahead > 0.05) continue;
+
+      drop.vx = dx * random.range(2, 3.2);
+      drop.vy = dy * random.range(2, 3.2);
+      drop.fling = 1;
+      drop.hold = 0.2;
+    }
+  }
+
+  private fleck(side: number, power: number): void {
+    const { random, drops } = this;
+    const aspect = this.aspect.value;
+    const drop = drops.find(({ active }) => !active);
+    if (!drop) return;
+
+    const inside = (0.03 + 0.2 * random.next() ** 1.4) * aspect;
+    Object.assign(drop, {
+      active: true,
+      x: side > 0 ? inside : aspect - inside,
+      y: random.range(0.35, 0.95),
+      radius: random.range(0.007, 0.019) * (0.7 + 0.4 * power),
+      vx: (side > 0 ? 1 : -1) * random.range(0.05, 0.3),
+      vy: random.range(-0.25, 0.05),
+      age: 0.08,
+      fade: 1,
+      hold: random.range(0.7, 1.4),
+      stretch: 1.3,
+      seed: random.next(),
+      travelled: 0,
+      fling: 0.6,
+    });
+  }
+
+  private spill({ kind, side, lift, power }: Readonly<VisorSpill>): void {
+    const { random, drops } = this;
+    const aspect = this.aspect.value;
+
+    if (kind === Spill.Brush) {
+      Object.assign(this.brush, { side, power, time: 0 });
+
+      return;
+    }
+
+    if (kind === Spill.Fleck) {
+      this.fleck(side, power);
+
+      return;
+    }
+
+    const heading = side > 0 ? 1 : -1;
+    const reach = aspect * 0.75;
+    const thrust = 1.5;
+
+    for (const drop of drops) {
+      if (!drop.active) continue;
+
+      const away = side > 0 ? drop.x : aspect - drop.x;
+      const share = saturate(1 - away / reach) * power;
+      if (share <= 0) continue;
+
+      drop.vx += heading * thrust * share * random.range(0.5, 1.2);
+      drop.vy += (lift * 0.6 + random.range(-0.25, 0.5)) * thrust * share;
+      drop.hold *= 0.4;
+      drop.fling = share;
+    }
+
+    const fresh = Math.round(24 * power);
+    const depth = aspect * 0.24;
+    let slot = 0;
+
+    for (let i = 0; i < fresh; i++) {
+      while (slot < drops.length && drops[slot].active) {
+        slot++;
+      }
+
+      if (slot >= drops.length) break;
+
+      const inside = random.next() ** 1.5 * depth;
+      Object.assign(drops[slot], {
+        active: true,
+        x: side > 0 ? inside : aspect - inside,
+        y: random.range(0.12, 0.95),
+        radius: random.range(0.005, 0.021),
+        vx: heading * thrust * random.range(0.35, 1.1) * power,
+        vy: (random.range(-0.3, 0.45) + lift * 0.5) * thrust * power,
+        age: 0.12,
+        fade: 1,
+        hold: random.range(0.4, 1),
+        stretch: 1.5,
+        seed: random.next(),
+        travelled: 0,
+        fling: 1,
+      });
+    }
+
+    for (let i = 0; i < 7; i++) {
+      const inside = random.next() * depth * 1.2;
+      const slant = random.range(-0.3, 0.3);
+      this.stampBatch.push(side > 0 ? inside : aspect - inside, random.range(0.1, 0.95), random.range(0.02, 0.055) * power, heading > 0 ? slant : Math.PI + slant, 1.9, random.range(0.7, 1), 0, random.next());
+    }
   }
 
   private move(state: RideState, weather: WeatherState, dt: number): void {
@@ -418,7 +585,8 @@ export class LensRain {
       const moving = drop.vx !== 0 || drop.vy !== 0;
       const threshold = drop.hold * (moving ? 0.34 : 0.72);
       const target = drive > threshold ? (drive - threshold) * (0.16 + gale * 0.2) * Math.min(1, drop.age * 1.5) : 0;
-      const ease = 1 - Math.exp(-dt * (target > 0 ? 2.6 + gale * 3 : 6));
+      const ease = (1 - Math.exp(-dt * (target > 0 ? 2.6 + gale * 3 : 6))) * (1 - 0.6 * drop.fling);
+      drop.fling *= Math.exp(-dt * 4);
       const snag = 0.55 + 0.45 * Math.sin(drop.travelled * 46 + drop.seed * 40);
       drop.vx = lerp(drop.vx, (ax / Math.max(force, 1e-3)) * target * snag, ease);
       drop.vy = lerp(drop.vy, (ay / Math.max(force, 1e-3)) * target * snag, ease);
@@ -555,6 +723,7 @@ export class LensRain {
     this.dropBatch.count = 0;
     this.stampBatch.count = 0;
     this.birthDebt = 0;
+    this.brush.time = WIPE_TIME;
     this.veilDepth = 0;
     this.dry = true;
     this.blank = true;

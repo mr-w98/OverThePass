@@ -33,6 +33,22 @@ const LATERAL_FOLLOWS_LOAD = 0.65;
 const ROLL_BACK_LIMIT = 2.6;
 const REHEARSAL_STEPS = 240;
 const FOOTPRINT = 0.17;
+const LANE = -1.6;
+const WASH = 0.028;
+const SHOCK_FADE = 11;
+const SAG_LOAD = 2600;
+const SAG_LIFT = 1500;
+const SAG_FADE = 9;
+const SPIN_HOLD = 11;
+
+export interface Knock {
+  slow: number;
+  push: number;
+  twist: number;
+  wobble: number;
+  sag?: number;
+  spin?: number;
+}
 
 const settleSlip = (use: number): number => {
   if (use <= 1) return 1;
@@ -86,6 +102,7 @@ export class BikeSim {
   readonly obstacles = new ObstacleField();
   readonly crash: CrashSim;
   handling = Handling.Standard;
+  immune = false;
 
   private readonly contacts: RidingContacts;
   private readonly drivetrain = new Drivetrain();
@@ -127,6 +144,8 @@ export class BikeSim {
   private paddling = false;
   private jolt = 0;
   private sinceHit = 9;
+  private brunt = 0;
+  private sag = 0;
 
   constructor(
     private readonly course: Route,
@@ -203,6 +222,8 @@ export class BikeSim {
     this.paddling = false;
     this.jolt = 0;
     this.sinceHit = 9;
+    this.brunt = 0;
+    this.sag = 0;
 
     this.locate();
     this.sampleSurface(0.5);
@@ -234,6 +255,24 @@ export class BikeSim {
     this.state.rpm = this.drivetrain.rpm;
   }
 
+  knock({ slow, push, twist, wobble, sag = 0, spin = 0 }: Readonly<Knock>): void {
+    const { state } = this;
+    if (state.mode !== RideMode.Riding || this.immune) return;
+
+    this.brunt -= Math.log(1 - clamp(slow, 0, 0.9));
+    state.slide += push;
+    state.leanRate += twist;
+    state.wobble = Math.max(state.wobble, saturate(wobble));
+    if (sag > this.sag) this.sag = sag;
+    if (spin > 0) this.wheelSpin += spin * SPIN_HOLD;
+  }
+
+  private absorb(dt: number): void {
+    const felt = this.brunt * (1 - Math.exp(-SHOCK_FADE * dt));
+    this.brunt = this.brunt > 1e-4 ? this.brunt - felt : 0;
+    this.state.speed *= Math.exp(-felt);
+  }
+
   step(dt: number, input: ControlInput, weather: WeatherState): void {
     const state = this.state;
     state.time += dt;
@@ -259,12 +298,14 @@ export class BikeSim {
     const airflow = this.stepLean(dt, steer, weather, profile);
     this.stepTyres(dt, airflow, rearBrake, profile);
     this.paddle(dt, brake, throttle);
+    if (this.brunt > 0) this.absorb(dt);
+    if (this.sag > 0) this.sag = this.sag > 1e-3 ? this.sag * Math.exp(-SAG_FADE * dt) : 0;
     this.move(dt);
     this.locate();
     this.sampleSurface(weather.film);
     this.settleOnGround(dt);
 
-    if (this.collide(dt, profile) || this.loseBalance(profile)) return;
+    if (!this.immune && (this.collide(dt, profile) || this.loseBalance(profile))) return;
 
     state.gear = this.drivetrain.gear;
     state.rpm = this.drivetrain.rpm;
@@ -299,12 +340,18 @@ export class BikeSim {
 
   private neededLean(speed: number): number {
     const { s, d, headingError } = this.state;
-    const near = this.course.frameAt(s + speed * 0.28 + 2).kappa;
-    const far = this.course.frameAt(s + speed * 0.75 + 4).kappa;
+    const near = this.bendAt(s + speed * 0.28 + 2);
+    const far = this.bendAt(s + speed * 0.75 + 4);
     const kappa = near * 0.6 + far * 0.4;
-    const stray = clamp(-(d + 1.6) * 0.0012 - headingError * 0.012, -0.004, 0.004);
+    const stray = clamp(-(d - (this.course.laneAt?.(s, d) ?? LANE)) * 0.0012 - headingError * 0.012, -0.004, 0.004);
 
     return Math.atan((speed * speed * (kappa + stray)) / GRAVITY);
+  }
+
+  private bendAt(at: number): number {
+    const { s, d } = this.state;
+
+    return this.course.bendAt?.(s, d, at) ?? this.course.frameAt(at).kappa;
   }
 
   private stepLean(dt: number, steer: number, weather: WeatherState, profile: HandlingProfile): number {
@@ -499,13 +546,20 @@ export class BikeSim {
     const opposite = Math.atan2(state.slide, Math.max(speed, 3)) * 0.75;
     const visible = lerp(this.bar, kinematic + counter + opposite, blend);
     const shake = Math.sin(this.wobblePhase) * state.wobble * 0.15 * smoothstep(1, 6, speed);
-    state.steerAngle = damp(state.steerAngle, clamp(visible, -0.6, 0.6) + shake + damage.barBend * 0.5, 26, dt);
+    state.steerAngle = damp(state.steerAngle, clamp(visible, -0.6, 0.6) + shake + damage.barBend * 0.5 + this.washAgainstBars(speed), 26, dt);
 
     state.frontWheelAngle += ((state.speed * (1 - this.frontLock)) / BIKE.frontRadius) * dt;
     state.rearWheelAngle += ((Math.max(Math.min(0, state.speed), state.speed + this.wheelSpin) * (1 - 0.97 * this.rearLock)) / BIKE.rearRadius) * dt;
 
     state.front.load = (frontLoad / (load * FRONT_SHARE)) * frontPlanted;
     state.rear.load = (rearLoad / (load * REAR_SHARE)) * rearPlanted;
+  }
+
+  private washAgainstBars(speed: number): number {
+    const { drag } = this.state.front.surface;
+    if (drag <= 0 || this.course.open) return 0;
+
+    return Math.sin(this.wobblePhase * 1.7) * Math.min(1, drag / 2.4) * WASH * smoothstep(1, 9, speed);
   }
 
   private creep(heldAccel: number, speed: number): number {
@@ -582,7 +636,7 @@ export class BikeSim {
 
     state.s = this.point.s;
     state.d = this.point.d;
-    state.headingError = wrapAngle(this.course.headingError(state.yaw, state.s));
+    state.headingError = wrapAngle(this.course.headingError(state.yaw, state.s, state.d));
   }
 
   private sampleSurface(film: number): void {
@@ -616,8 +670,8 @@ export class BikeSim {
 
     const transfer = BIKE.mass * this.surge * TRANSFER;
     const corner = (1 / Math.cos(clamp(state.lean, -1, 1)) - 1) * BIKE.mass * GRAVITY * 0.5;
-    this.fork.step(dt, front + this.frontGap, state.front.surface.bump * (this.frontGap < 0.03 ? 1 : 0), -transfer + corner - this.frontGap * 4000);
-    this.shock.step(dt, rear + this.rearGap, state.rear.surface.bump * (this.rearGap < 0.03 ? 1 : 0), transfer * 0.62 + corner - this.rearGap * 5000);
+    this.fork.step(dt, front + this.frontGap, state.front.surface.bump * (this.frontGap < 0.03 ? 1 : 0), -transfer + corner - this.frontGap * 4000 - this.sag * SAG_LIFT);
+    this.shock.step(dt, rear + this.rearGap, state.rear.surface.bump * (this.rearGap < 0.03 ? 1 : 0), transfer * 0.62 + corner - this.rearGap * 5000 + this.sag * SAG_LOAD);
 
     state.forkTravel = this.fork.travel;
     state.shockTravel = this.shock.travel;

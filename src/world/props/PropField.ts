@@ -125,6 +125,12 @@ export class PropField {
     this.model[slot] = -1;
   }
 
+  hide(slot: number): void {
+    this.finish(slot);
+    this.batch.setVisibleAt(slot, false);
+    this.model[slot] = -1;
+  }
+
   private finish(slot: number): void {
     if (this.fading[slot] === 0) return;
 

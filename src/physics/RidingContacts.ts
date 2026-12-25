@@ -34,6 +34,7 @@ const BANK_STEEP = 1.05;
 const BANK_WALL = 1.55;
 const NOSE = 0.98;
 const THICKET_DRAG = 4.4;
+const BLOW_GAP = 0.7;
 
 const probe = (ahead: number, left: number, height: number, radius: number, wheel = false): Probe => ({ ahead, left, height, radius, wheel });
 
@@ -67,6 +68,7 @@ export class RidingContacts {
   private sin = 0;
   private cos = 1;
   private thicket = 0;
+  private blowTime = -1;
 
   constructor(
     private readonly course: Route,
@@ -115,8 +117,8 @@ export class RidingContacts {
         const turning = state.yawRate + this.yawKick;
         const forward = state.speed - turning * aside;
         const sideways = state.slide + turning * point.ahead;
-        const vx = -this.sin * forward - this.cos * sideways;
-        const vz = -this.cos * forward + this.sin * sideways;
+        const vx = -this.sin * forward - this.cos * sideways - item.vx;
+        const vz = -this.cos * forward + this.sin * sideways - item.vz;
         const x = position.x + armX + shove.x;
         const y = position.y + height;
         const z = position.z + armZ + shove.z;
@@ -238,10 +240,19 @@ export class RidingContacts {
     scrape.velocity.copy(this.velocity);
 
     wearSide(state.damage, side, (rub * slide) / 52000);
+    if (obstacle?.motion && !this.freshBlow(state.time)) return snapped;
+
     if (energy > 130) hurtSide(state.damage, side, felt * Math.min(1, Math.abs(aside) * 3 + 0.25));
     if (energy > 500 && ahead > 0.4) hurtFront(state.damage, felt);
 
     return snapped;
+  }
+
+  private freshBlow(time: number): boolean {
+    const fresh = time > this.blowTime + BLOW_GAP || time < this.blowTime;
+    if (fresh) this.blowTime = time;
+
+    return fresh || time === this.blowTime;
   }
 
   private brush(state: RideState, obstacle: Obstacle, depth: number, dt: number, aside: number, armX: number, armZ: number): void {

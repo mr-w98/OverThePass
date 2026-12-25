@@ -28,9 +28,11 @@ import { type BodyPose, MapId, Quality, RagdollJoint, type RideState, type Rider
 import { createContactUniforms, createGloveDepthMaterial, type ContactUniforms } from './gloveContact';
 import { addGloveFolds, FLEX_COUNT } from './gloveFolds';
 import { LeverReach } from './LeverReach';
+import type { FreeArm, RiderArm } from './RiderArm';
 import { RiderBody } from './RiderBody';
 import { RiderSkeleton } from './RiderSkeleton';
-import { createGarmentMaterial, createRiderUniforms, type DryLeather, type RiderUniforms } from './riderMaterial';
+import { type Finish, RiderTwin } from './RiderTwin';
+import { createGarmentMaterial, createRiderUniforms, type DryLeather, type GarmentOptions, type RiderUniforms } from './riderMaterial';
 import { bindPivots, type RigSource } from './riderRigData';
 import { createShortGlove } from './shortGlove';
 
@@ -109,10 +111,12 @@ export class RiderRig implements Shiftable {
 
   private readonly uniforms: RiderUniforms = createRiderUniforms();
   private readonly contact: ContactUniforms = createContactUniforms();
+  private readonly handRoom = { value: 0 };
   private readonly gloveShadow: MeshDepthMaterial = createGloveDepthMaterial(this.contact);
   private readonly bones: RiderSkeleton;
   private readonly body: RiderBody;
   private readonly meshes: SkinnedMesh[];
+  private readonly garments: readonly GarmentOptions[];
   private readonly wear: Texture[];
   private readonly models: { full: RiderModel | null; lite: RiderModel | null };
   private readonly inverse = new Matrix4();
@@ -125,6 +129,7 @@ export class RiderRig implements Shiftable {
   private lite: boolean;
   private ridge = false;
   private headShown = false;
+  private nearHands = false;
   private falling = false;
   private fallTime = 0;
 
@@ -149,24 +154,23 @@ export class RiderRig implements Shiftable {
     const layers = PARTS.length * LAYERS.length;
     this.wear = [...maps.slice(layers), blankWear()];
 
-    this.materials = PARTS.map((_, i) => {
-      return createGarmentMaterial(
-        {
-          color: maps[i * 3],
-          normal: maps[i * 3 + 1],
-          orm: maps[i * 3 + 2],
-          wear: this.wear[Math.min(i, WORN.length)],
-          palm: i === 0 ? 1 : 0,
-          leather: LEATHER[i],
-          sheen: SHEEN[i],
-          sheenColor: new Color(0.1, 0.104, 0.1),
-          weaveScale: WEAVE[i],
-          beadScale: BEADS[i],
-          contact: i === 0 ? this.contact : null,
-        },
-        this.uniforms,
-      );
+    this.garments = PARTS.map((_, i) => {
+      return {
+        color: maps[i * 3],
+        normal: maps[i * 3 + 1],
+        orm: maps[i * 3 + 2],
+        wear: this.wear[Math.min(i, WORN.length)],
+        palm: i === 0 ? 1 : 0,
+        leather: LEATHER[i],
+        sheen: SHEEN[i],
+        sheenColor: new Color(0.1, 0.104, 0.1),
+        weaveScale: WEAVE[i],
+        beadScale: BEADS[i],
+        contact: i === 0 ? this.contact : null,
+        eyeRoom: i === 0 ? this.handRoom : null,
+      };
     });
+    this.materials = this.garments.map((garment) => createGarmentMaterial(garment, this.uniforms));
 
     this.meshes = PARTS.map((part, i) => {
       const mesh = new SkinnedMesh(model.geometries[i], this.materials[i]);
@@ -196,8 +200,18 @@ export class RiderRig implements Shiftable {
     this.clearEye();
   }
 
+  get handsNear(): boolean {
+    return this.nearHands;
+  }
+
+  set handsNear(near: boolean) {
+    this.nearHands = near;
+    this.clearEye();
+  }
+
   private clearEye(): void {
     this.uniforms.uRiderEye.value = this.falling && !this.headShown ? EYE_CLEARANCE : 0;
+    this.handRoom.value = this.nearHands ? 0 : this.uniforms.uRiderEye.value;
   }
 
   setQuality(quality: Quality): void {
@@ -276,6 +290,47 @@ export class RiderRig implements Shiftable {
     this.root.matrixWorld.decompose(this.seatPoint, this.seat, this.seatScale);
 
     this.body.ride(pose, this.reach, gripLeft, gripRight, this.inverse, state, dt);
+    this.bones.commit();
+    this.shareContact();
+  }
+
+  get arms(): readonly [RiderArm, RiderArm] {
+    return this.body.arms;
+  }
+
+  double(finish: (material: MeshPhysicalMaterial) => void): readonly SkinnedMesh[] {
+    return WORN.map((part, i) => {
+      const material = createGarmentMaterial({ ...this.garments[i], eyeRoom: { value: 0 } }, this.uniforms);
+      finish(material);
+      const mesh = new SkinnedMesh(this.meshes[i].geometry, material);
+      mesh.name = `rider-double-${part}`;
+      mesh.frustumCulled = false;
+      mesh.bindMode = DetachedBindMode;
+      mesh.bind(this.bones.skeleton, new Matrix4());
+      mesh.visible = false;
+
+      return mesh;
+    });
+  }
+
+  swap(doubles: readonly SkinnedMesh[], shown: boolean): void {
+    doubles.forEach((mesh, i) => {
+      if (shown && mesh.parent !== this.root) this.root.add(mesh);
+      mesh.geometry = this.meshes[i].geometry;
+      mesh.visible = shown;
+      this.meshes[i].visible = !shown;
+    });
+  }
+
+  twin(own: Partial<RiderUniforms> = {}, finish?: Finish): RiderTwin {
+    return new RiderTwin(this.model.rig, this.garments, () => this.meshes.map(({ geometry }) => geometry), this.uniforms, own, finish);
+  }
+
+  free(index: number, pose: FreeArm): void {
+    this.body.arms[index].free(pose, this.body.chestTurn);
+  }
+
+  settle(): void {
     this.bones.commit();
     this.shareContact();
   }

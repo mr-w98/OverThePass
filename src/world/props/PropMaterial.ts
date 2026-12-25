@@ -56,6 +56,7 @@ uniform highp sampler2DArray uPropDetail;
 uniform sampler2D uPropAtlas;
 uniform sampler2D uPropGloss;
 uniform float uPropWarm;
+uniform float uGloom;
 uniform vec4 uBeam;
 varying vec2 vPropUv;
 varying vec4 vTint;
@@ -219,6 +220,7 @@ if (propPane) {
   vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), propUp) + vec3(1e-5, 0.0, 0.0));
   vec3 local = vec3(dot(propRay, right), propRay.y, -dot(propRay, propUp));
   float lit = vSurface.z > 0.95 ? 1.0 : smoothstep(0.0, 0.12, vSurface.z * mix(0.4, 1.75, uStorm) - propHash(seed + 3.1));
+  if (vSurface.z < 0.95) lit *= 1.0 - uGloom * mix(0.45, 1.0, step(0.5, propHash(seed + 21.0)));
   float glow;
   propRoom = roomColor(vPropUv, size, seed, local, lit, glow);
   float hang = 0.17 + 0.13 * propHash(seed + 5.0);
@@ -282,7 +284,16 @@ if (propPane) {
   float back = clamp(-dot(propRay, propUp), 0.0, 1.0);
   float cone = smoothstep(0.8, 0.985, dot(propRay, uBeam.xyz)) * uBeam.w;
   float carry = mix(0.75, 2.6, smoothstep(12.0, 50.0, propRange)) * smoothstep(420.0, 160.0, propRange);
+#ifdef CHASE
+  float homeward = headSpread(propPosition) * mix(0.35, 1.5, smoothstep(6.0, 42.0, propRange)) * smoothstep(300.0, 130.0, propRange);
+  vec3 behind = propPosition - uTail.xyz;
+  float trailing = step(0.0, dot(behind, uTailAim));
+  vec3 returned = HEAD_TINT * homeward + TAIL_TINT * (uTail.w * trailing * 1.6 / (1.0 + dot(behind, behind) * 0.012));
+  returned += uAmbientSky * 2.4 * trailing * smoothstep(16.0, 42.0, propRange);
+  totalEmissiveRadiance += propColor.rgb * propColor.rgb * vTint.rgb * vSurface.z * smoothstep(0.25, 0.8, back) * (uAmbientSky * 0.12 + returned);
+#else
   totalEmissiveRadiance += propColor.rgb * propColor.rgb * vTint.rgb * vSurface.z * smoothstep(0.25, 0.8, back) * (0.16 + cone * carry);
+#endif
 }
 
 totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.56, 0.25) * vSurface.w * uPropWarm;

@@ -117,8 +117,8 @@ export const zoneDamage = (damage: Readonly<DamageState>, out: Float32Array = ne
   out[BikeZone.Gauge] = damage.gauge;
   out[BikeZone.BarLeft] = Math.max(damage.leverLeft, bend, damage.scrapeLeft * 0.5);
   out[BikeZone.BarRight] = Math.max(damage.leverRight, bend, damage.scrapeRight * 0.5);
-  out[BikeZone.MirrorLeft] = Math.max(damage.leverLeft / 0.5, damage.scrapeLeft / 0.6);
-  out[BikeZone.MirrorRight] = Math.max(damage.leverRight / 0.5, damage.scrapeRight / 0.6);
+  out[BikeZone.MirrorLeft] = Math.max(damage.mirrorLeft, damage.leverLeft / 0.5, damage.scrapeLeft / 0.6);
+  out[BikeZone.MirrorRight] = Math.max(damage.mirrorRight, damage.leverRight / 0.5, damage.scrapeRight / 0.6);
   out[BikeZone.IndicatorLeft] = damage.indicatorLeft / 0.6;
   out[BikeZone.IndicatorRight] = damage.indicatorRight / 0.6;
   out[BikeZone.Tank] = damage.tank;

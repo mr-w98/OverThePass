@@ -1,7 +1,9 @@
 import { BufferAttribute, BufferGeometry, Group, Mesh, Vector3 } from 'three';
 import { clamp, saturate, smoothstep } from '../core/math';
 import { type DamageState, RideMode, type RideState } from '../core/types';
-import type { BikeUniforms } from './bikeMaterial';
+import { isChased } from '../render/atmosphere';
+import { SPACE } from './bikeAsset';
+import { type BikeUniforms, onMirrorHead } from './bikeMaterial';
 
 export interface BikeDebris {
   mesh: Group;
@@ -32,8 +34,8 @@ interface Breakage {
 }
 
 const BREAKAGES: Breakage[] = [
-  { piece: Piece.MirrorLeft, side: -1, wear: (damage) => Math.max(damage.leverLeft / 0.5, damage.scrapeLeft / 0.6) },
-  { piece: Piece.MirrorRight, side: 1, wear: (damage) => Math.max(damage.leverRight / 0.5, damage.scrapeRight / 0.6) },
+  { piece: Piece.MirrorLeft, side: -1, wear: (damage) => Math.max(damage.mirrorLeft, damage.leverLeft / 0.5, damage.scrapeLeft / 0.6) },
+  { piece: Piece.MirrorRight, side: 1, wear: (damage) => Math.max(damage.mirrorRight, damage.leverRight / 0.5, damage.scrapeRight / 0.6) },
   { piece: Piece.FrontIndicatorLeft, side: -1, wear: (damage) => damage.indicatorLeft / 0.6 },
   { piece: Piece.FrontIndicatorRight, side: 1, wear: (damage) => damage.indicatorRight / 0.6 },
   { piece: Piece.RearIndicatorLeft, side: -1, wear: (damage) => damage.indicatorLeft / 0.95 },
@@ -47,8 +49,9 @@ const BREAKAGES: Breakage[] = [
   { piece: Piece.SidePanelRight, side: 1, wear: (damage) => (damage.tank + damage.scrapeRight) / 1.35 },
 ];
 
-const extractPiece = (mesh: Mesh, piece: number): BufferGeometry | null => {
+const extractPiece = (mesh: Mesh, piece: number, headOnly: boolean): BufferGeometry | null => {
   const source = mesh.geometry as BufferGeometry;
+  const places = source.getAttribute('position');
   const tags = source.getAttribute('aTag').array as Uint8Array;
   const index = source.getIndex()!.array;
   const order = new Map<number, number>();
@@ -56,6 +59,7 @@ const extractPiece = (mesh: Mesh, piece: number): BufferGeometry | null => {
 
   for (let i = 0; i < index.length; i += 3) {
     if (tags[index[i] * 4 + 1] !== piece) continue;
+    if (headOnly && ![0, 1, 2].every((k) => onMirrorHead(places.getX(index[i + k]) * SPACE.span + SPACE.low.x, places.getY(index[i + k]) * SPACE.span + SPACE.low.y))) continue;
 
     for (let k = 0; k < 3; k++) {
       const vertex = index[i + k];
@@ -111,6 +115,7 @@ export class BikeDamage {
 
     uniforms.uBikeScrape.value.set(saturate(damage.scrapeLeft), saturate(damage.scrapeRight));
     uniforms.uBikeBend.value.set(smoothstep(0.08, 0.7, damage.leverLeft), smoothstep(0.08, 0.7, damage.leverRight));
+    uniforms.uBikeShard.value.set(smoothstep(0.15, 0.7, damage.mirrorLeft), smoothstep(0.15, 0.7, damage.mirrorRight));
     uniforms.uBikeCrack.value.set(smoothstep(0.06, 0.9, damage.gauge), smoothstep(0.1, 0.9, damage.headlight));
     uniforms.uBikeDirt.value = clamp(0.26 + damage.total * 0.5 + (state.mode === RideMode.Riding ? 0 : 0.12), 0, 0.85);
 
@@ -144,8 +149,10 @@ export class BikeDamage {
   }
 
   private release(piece: Piece, side: number, state: RideState, meshes: readonly Mesh[]): void {
+    const headOnly = isChased() && (piece === Piece.MirrorLeft || piece === Piece.MirrorRight);
+
     for (const source of meshes) {
-      const geometry = extractPiece(source, piece);
+      const geometry = extractPiece(source, piece, headOnly);
 
       if (!geometry) continue;
 

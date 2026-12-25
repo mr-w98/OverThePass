@@ -1,6 +1,7 @@
 import { Matrix4, type Object3D, Quaternion, Vector3 } from 'three';
 import { clamp, damp, noise2, saturate, smoothstep } from '../core/math';
 import { type BodyPose, RagdollJoint as J, type RideState, type RiderPose } from '../core/types';
+import { felt } from '../chase/feel/felt';
 import type { LeverReach } from './LeverReach';
 import { type ArmPose, type FingerPose, RiderArm } from './RiderArm';
 import { limitTurn, makeFrame } from './riderIk';
@@ -15,6 +16,11 @@ const PEG_CONTACT = new Vector3(0.004, -0.107, -0.07);
 const SOLE_DROP = 0.107;
 const INHALE = 0.4;
 const BREATH_RISE = 0.0021;
+const CLENCH_RISE = 0.03;
+const CLENCH_REACH = 0.016;
+const CROUCH_REACH = 0.055;
+const CROUCH_SINK = 0.045;
+const HEAVE_RISE = 0.009;
 const WRIST_HELP = (12 * Math.PI) / 180;
 const CLUTCH_HAND: readonly [FingerPose, FingerPose] = [
   { cover: 1, touch: 1 },
@@ -102,7 +108,7 @@ export class RiderBody {
 
   private readonly hipsTurn = new Quaternion();
   private readonly spineTurn = new Quaternion();
-  private readonly chestTurn = new Quaternion();
+  readonly chestTurn = new Quaternion();
   private readonly neckTurn = new Quaternion();
   private readonly headTurn = new Quaternion();
   private readonly hipsPoint = new Vector3();
@@ -257,11 +263,14 @@ export class RiderBody {
       target.x += -hang * 0.032 + sway + standing * 0.02;
       target.y += this.lungs * BREATH_RISE + bounce * 0.4 + load.shoulder.value - inside * 0.03 + outside * 0.012 - this.tuck * 0.03;
       target.z += this.lungs * BREATH_RISE * 0.6 - this.tuck * 0.03 - inside * 0.012 + Math.max(0, brace) * 0.008;
+      target.add(felt.shoulders[i]);
+      target.y += felt.clench * CLENCH_RISE + felt.heave * HEAVE_RISE - felt.crouch * CROUCH_SINK;
+      target.z -= felt.clench * CLENCH_REACH + felt.crouch * CROUCH_REACH;
       grips.pull = i === 0 ? reach.clutch : reach.pull;
       grips.fingers = i === 0 ? CLUTCH_HAND : reach.fingers;
-      grips.tension = saturate(pose.grip + load.elbow.value * 5 - (i === 0 ? 0 : 0.16 * Math.sin(Math.PI * reach.cover)));
+      grips.tension = saturate(pose.grip + Math.max(0, felt.clench) * 0.4 + load.elbow.value * 5 - (i === 0 ? 0 : 0.16 * Math.sin(Math.PI * reach.cover)));
       grips.loosen = i === 0 ? 0 : reach.loosen;
-      grips.flex = clamp(load.wrist.value * 0.5, -0.03, 0.03) + (i === 0 ? 0 : WRIST_HELP * Math.sin(Math.PI * reach.cover ** 0.8) ** 2);
+      grips.flex = clamp(load.wrist.value * 0.5, -0.03, 0.03) + felt.flinch[i] * 0.75 + felt.tremor[i] + (i === 0 ? 0 : WRIST_HELP * Math.sin(Math.PI * reach.cover ** 0.8) ** 2);
       arm.grab(grips, target, i === 0 ? gripLeft : gripRight, inverse, dt);
     });
   }
@@ -298,10 +307,10 @@ export class RiderBody {
     const push = Math.max(0, brace);
 
     this.arms.forEach((arm, i) => {
-      const give = this.loads[i].elbow.value;
+      const give = this.loads[i].elbow.value + felt.flinch[i] * 2;
       const inside = saturate(-hang * arm.sign);
       const outside = saturate(hang * arm.sign);
-      const wide = 0.85 - 0.22 * inside - 0.12 * this.tuck + 0.22 * push;
+      const wide = 0.85 - 0.4 * felt.clench - 0.22 * inside - 0.12 * this.tuck + 0.22 * push;
       this.pole.set((wide + give * 3) * arm.sign, -0.5 - 0.6 * inside + 0.26 * outside - 0.22 * this.tuck + 0.16 * push - give * 4, 0.2);
       arm.ride(this.pole, inverse, this.chestTurn);
     });

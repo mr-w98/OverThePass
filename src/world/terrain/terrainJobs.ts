@@ -1,9 +1,10 @@
 import { clamp, lerp, noise2, saturate, smoothstep } from '../../core/math';
 import { BIOMES, Biome } from '../../road/coursePlan';
+import type { DetourPath } from '../../road/events/DetourPath';
 import { type Course, createFrame } from '../../road/course';
 import type { Job, JobSpan } from '../../stream/jobs';
 import { propFootprints } from '../props/footprints';
-import { FAR_CHUNK, FAR_REACH, type FieldInfo, Land, SIDE_CELL, SIDE_CHUNK, SIDE_REACH, STRIP_CHUNK, STRIP_COLUMNS, type Survey, fieldAt, fieldGrowth, openness, rillAt, vergeGrowth } from './landShape';
+import { FAR_CHUNK, FAR_REACH, type FieldInfo, Land, SIDE_CELL, SIDE_CHUNK, SIDE_REACH, STRIP_CHUNK, STRIP_COLUMNS, type Survey, fieldAt, fieldGrowth, openness, rillAt, stripColumns, sunkBelow, vergeGrowth } from './landShape';
 
 export interface ChunkParams extends JobSpan {
   index: number;
@@ -165,6 +166,27 @@ const clearings = (course: Course, index: number, middleX: number, middleZ: numb
   return new Float32Array(list);
 };
 
+const TRODDEN = 0.62;
+
+const wearGround = (course: Course, detour: DetourPath | null, mesh: LandMesh, v: number, s: number, d: number): void => {
+  const bare = course.reserved(s, d, 0.4) ? 0 : course.reserved(s, d, 1.1) ? 0.4 : 1;
+  mesh.grow[v * 4] *= bare;
+  if (!detour) return;
+
+  const shaped = detour.shapedAt(s, d);
+  if (shaped <= 0) return;
+
+  const a = d * detour.side;
+  const away = Math.max(0, a - detour.outerAt(s), detour.innerAt(s) - a);
+  const inside = detour.sunkAt(s, d);
+  mesh.edges[v] = lerp(mesh.edges[v], Math.min(mesh.edges[v], TRODDEN + away * 0.9), Math.max(inside, shaped));
+  mesh.zone[v * 4] *= 1 - shaped;
+  mesh.grow[v * 4 + 1] *= 1 - shaped;
+  mesh.mix[v * 4 + 1] *= 1 - inside;
+  mesh.mix[v * 4 + 2] *= 1 - inside;
+  mesh.mix[v * 4 + 3] = lerp(mesh.mix[v * 4 + 3], 255, inside * 0.7);
+};
+
 export const terrainStrip: Job<ChunkParams, StripData> = ({ course }, { index }) => {
   const start = index * STRIP_CHUNK;
   const rows = STRIP_CHUNK + 1;
@@ -191,6 +213,8 @@ export const terrainStrip: Job<ChunkParams, StripData> = ({ course }, { index })
   const heights = new Float32Array((rows + 2) * across * 2);
   const frame = createFrame();
   const weights = new Float32Array(BIOMES);
+  const columns = new Float64Array(across);
+  const spread = new Float64Array(heights.length);
 
   for (let row = -1; row <= rows; row++) {
     const s = Math.max(0, start + row);
@@ -199,18 +223,24 @@ export const terrainStrip: Job<ChunkParams, StripData> = ({ course }, { index })
     for (let half = 0; half < 2; half++) {
       const side = half === 0 ? 1 : -1;
       const paved = side > 0 ? course.pavedLeft() : course.pavedRight(s);
+      const detour = course.detourAt(s);
+      stripColumns(course, s, side, columns);
+      spread.set(columns, ((row + 1) * 2 + half) * across);
 
       for (let c = 0; c < across; c++) {
-        const d = (paved + STRIP_COLUMNS[c]) * side;
+        const d = (paved + columns[c]) * side;
         let y = Math.abs(d) <= 13 ? course.crossHeight(s, d, frame) : course.groundHeight(frame.x - Math.cos(frame.yaw) * d, frame.z + Math.sin(frame.yaw) * d, s);
 
         if (c === 0) y -= 0.05;
         if (c === 1) y -= 0.014;
         if (c === across - 1) y -= 0.6;
+        if (detour) y -= sunkBelow(course, s, d);
         heights[((row + 1) * 2 + half) * across + c] = y;
       }
     }
   }
+
+  const watched = course.events.some(({ views }) => views.some((view) => view.to > start && view.from < start + STRIP_CHUNK));
 
   for (let row = 0; row < rows; row++) {
     const s = start + row;
@@ -224,10 +254,13 @@ export const terrainStrip: Job<ChunkParams, StripData> = ({ course }, { index })
       const side = half === 0 ? 1 : -1;
       const paved = side > 0 ? course.pavedLeft() : course.pavedRight(s);
       const base = ((row + 1) * 2 + half) * across;
+      const detour = course.detourAt(s);
+      const event = course.eventAt(s);
+      columns.set(spread.subarray(base, base + across));
 
       for (let c = 0; c < across; c++) {
         const v = (row * 2 + half) * across + c;
-        const beyond = STRIP_COLUMNS[c];
+        const beyond = columns[c];
         const d = (paved + beyond) * side;
         mesh.positions[v * 3] = frame.x - Math.cos(frame.yaw) * d - middle.x;
         mesh.positions[v * 3 + 1] = heights[base + c];
@@ -237,8 +270,10 @@ export const terrainStrip: Job<ChunkParams, StripData> = ({ course }, { index })
         const outer = Math.min(across - 1, c + 1);
         const far = c >= across - 2 ? across - 2 : outer;
         const near = c >= across - 2 ? across - 3 : inner;
-        const lateral = ((heights[base + far] - heights[base + near]) / Math.max(0.05, STRIP_COLUMNS[far] - STRIP_COLUMNS[near])) * side;
-        const forward = (heights[base + across * 2 + c] - heights[base - across * 2 + c]) / 2;
+        const lateral = ((heights[base + far] - heights[base + near]) / Math.max(0.05, columns[far] - columns[near])) * side;
+        let forward = (heights[base + across * 2 + c] - heights[base - across * 2 + c]) / 2;
+        if (detour) forward -= (lateral * side * (spread[base + across * 2 + c] - spread[base - across * 2 + c])) / 2;
+
         const nx = Math.cos(frame.yaw) * lateral + Math.sin(frame.yaw) * forward;
         const nz = -Math.sin(frame.yaw) * lateral + Math.cos(frame.yaw) * forward;
         const length = Math.hypot(nx, 1, nz);
@@ -262,6 +297,8 @@ export const terrainStrip: Job<ChunkParams, StripData> = ({ course }, { index })
         if (outside > 0) growth = lerp(growth, fieldGrowth(course, mesh.positions[v * 3] + middle.x, mesh.positions[v * 3 + 2] + middle.z, forest, open), outside);
         mesh.grow[v * 4] = growth * (1 - smoothstep(0.7, 1, slope)) * 255;
         mesh.grow[v * 4 + 1] = ditch * 255;
+        if (event) wearGround(course, detour, mesh, v, s, d);
+        if (watched) mesh.grow[v * 4] *= clamp((course.viewGap(s, d, 0.6) - 0.12) / 0.9, 0.08, 1);
       }
     }
   }
@@ -398,6 +435,24 @@ const buildLattice = (
   return mesh;
 };
 
+const LOWERED = 0.8;
+const REACHES = [-9, -4.5, 0, 4.5, 9];
+
+const underSideRoad = (course: Course, at: Survey, height: number): number => {
+  const detour = course.detourAt(at.s);
+  if (!detour) return 0;
+
+  let rim = 0;
+
+  for (const ahead of REACHES) {
+    rim = Math.max(rim, detour.levelAt(at.s + ahead));
+  }
+
+  const bank = Math.max(0, height - course.crossHeight(at.s, detour.outerAt(at.s) * detour.side));
+
+  return (LOWERED + bank) * detour.openAt(at.s) * (1 - smoothstep(2.2, 4.5, at.d * detour.side - rim)) * smoothstep(0, 4, at.d * detour.side);
+};
+
 export const terrainSide: Job<ChunkParams, LandMesh> = ({ course }, { index }) => {
   const start = index * SIDE_CHUNK;
   const land = new Land(course, start - 620, start + SIDE_CHUNK + 620);
@@ -410,7 +465,7 @@ export const terrainSide: Job<ChunkParams, LandMesh> = ({ course }, { index }) =
     (height, at) => {
       const paved = at.d > 0 ? course.pavedLeft() : course.pavedRight(at.s);
 
-      return height - 0.8 * (1 - smoothstep(16, 19.5, at.distance - paved));
+      return height - Math.max(0.8 * (1 - smoothstep(16, 19.5, at.distance - paved)), underSideRoad(course, at, height));
     },
     (out, v, x, z, height, at, slope) => {
       const cover = land.cover(x, z, at, height);

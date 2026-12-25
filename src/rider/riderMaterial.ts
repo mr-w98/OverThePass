@@ -1,6 +1,7 @@
 import {
   Color,
   DataTexture,
+  type IUniform,
   LinearFilter,
   LinearMipmapLinearFilter,
   MeshPhysicalMaterial,
@@ -52,6 +53,7 @@ export interface GarmentOptions {
   weaveScale: number;
   beadScale: number;
   contact: ContactUniforms | null;
+  eyeRoom: IUniform<number> | null;
 }
 
 const RELIEF_SIZE = 256;
@@ -279,6 +281,7 @@ export const createGarmentMaterial = (options: GarmentOptions, shared: RiderUnif
 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, atmosphere, shared, own, options.contact);
+    if (options.eyeRoom) shader.uniforms.uRiderEye = options.eyeRoom;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
 uniform float uRiderEye;

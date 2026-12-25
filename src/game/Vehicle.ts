@@ -9,6 +9,9 @@ export class Vehicle {
   private wear = 0;
   private cockpit: Scene | null = null;
   private world: Scene | null = null;
+  private readonly held: { pose: RiderPose | null; film: number } = { pose: null, film: 1 };
+  private acted: RideState | null = null;
+  private abroad = false;
 
   static async load(track: <T>(task: Promise<T>) => Promise<T>, quality: Quality): Promise<Vehicle> {
     const [bike, rider] = await Promise.all([track(BikeModel.load(quality)), track(RiderRig.load())]);
@@ -19,6 +22,10 @@ export class Vehicle {
   private constructor(readonly bike: BikeModel, readonly rider: RiderRig) {
     bike.root.updateMatrixWorld(true);
     rider.attachLevers(bike.leverLeft, bike.leverRight, bike.gripLeft, bike.gripRight);
+  }
+
+  get cabin(): Scene | null {
+    return this.cockpit;
   }
 
   get chassis(): Group {
@@ -66,7 +73,7 @@ export class Vehicle {
   private remount(): void {
     this.thrown = false;
     this.rider.setRagdoll(false);
-    this.cockpit?.add(this.bike.root);
+    (this.abroad ? this.world : this.cockpit)?.add(this.bike.root);
     this.bike.chassis.add(this.rider.root);
     this.rider.root.position.set(0, 0, 0);
     this.rider.root.quaternion.identity();
@@ -76,7 +83,26 @@ export class Vehicle {
     this.rider.shift(dx, dy, dz);
   }
 
-  update(state: RideState, weather: WeatherState, pose: RiderPose, dt: number): void {
+  get outside(): Scene | null {
+    return this.world;
+  }
+
+  lend(state: RideState): void {
+    this.acted = state;
+    this.abroad = true;
+  }
+
+  recall(): void {
+    if (!this.abroad) return;
+
+    this.acted = null;
+    this.abroad = false;
+    this.rider.showHead = false;
+    if (!this.thrown) this.cockpit?.add(this.bike.root);
+  }
+
+  update(actual: RideState, weather: WeatherState, pose: RiderPose, dt: number): void {
+    const state = this.acted ?? actual;
     const down = state.mode !== RideMode.Riding;
 
     if (down && !this.thrown) this.throwRider();
@@ -94,8 +120,18 @@ export class Vehicle {
       return;
     }
 
+    this.held.pose = pose;
+    this.held.film = weather.film;
     const { x, y } = this.bike.leverBend;
     this.rider.bendLevers(x, y);
     this.rider.update(pose, this.bike.gripLeft, this.bike.gripRight, dt, 0.3 + 0.7 * weather.film, state);
+  }
+
+  regrip(state: RideState): void {
+    const { pose, film } = this.held;
+    if (!pose) return;
+
+    this.bike.chassis.updateMatrixWorld(true);
+    this.rider.update(pose, this.bike.gripLeft, this.bike.gripRight, 0, 0.3 + 0.7 * film, state);
   }
 }

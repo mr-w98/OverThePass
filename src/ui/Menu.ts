@@ -41,6 +41,11 @@ export class Menu {
     this.items[this.current]?.click();
   }
 
+  selectMatching(selector: string): void {
+    const at = this.items.findIndex((item) => item.matches(selector));
+    if (at >= 0) this.select(at);
+  }
+
   settle(): void {
     const item = this.items[this.current];
     if (!item) return;

@@ -424,6 +424,52 @@ export class RoadMap {
   }
 
   sample(s: number, d: number, film: number, out: SurfaceSample): SurfaceSample {
+    const event = this.course.eventAt(s);
+    if (!event) return this.sampleRoad(s, d, film, out);
+
+    const detour = this.course.detourAt(s);
+    const cover = detour ? detour.coverAt(s, d) : 0;
+
+    if (cover > 0.5) {
+      this.sampleSideRoad(s, d, film, detour!.wearAt(s), out);
+    } else {
+      this.sampleRoad(s, d, film, out);
+    }
+
+    const depth = event.flood ? event.flood.depthAt(s, d) : 0;
+    if (depth > 0) this.soak(s, d, depth, out);
+
+    return out;
+  }
+
+  private sampleSideRoad(s: number, d: number, film: number, wear: number, out: SurfaceSample): void {
+    const concrete = saturate(wear);
+    const gravel = saturate(wear - 1);
+    const paved = 1 - gravel;
+    const hollow = smoothstep(0.66 - 0.2 * film, 0.86, fbm2(s * 0.11, d * 0.4, 2, 95));
+    const joint = Math.abs(((s + 2.5) % 5) - 2.5) / 0.1;
+    const ripple = (noise2(s * 1.9, d * 1.9, 97) - 0.5) * lerp(0.008, 0.026, gravel) + (noise2(s * 0.6, d * 0.6, 99) - 0.5) * lerp(0.014, 0.032, gravel);
+    out.kind = gravel > 0.5 ? SurfaceKind.Gravel : SurfaceKind.Asphalt;
+    out.gravel = lerp(0.1 + 0.16 * concrete, 0.8, gravel);
+    out.water = lerp(hollow, film * 0.25 + hollow * 0.4, gravel);
+    out.roughness = lerp(0.3 + 0.2 * concrete, 0.72, gravel);
+    out.grass = 0;
+    out.dust = 0;
+    out.drag = 0;
+    out.packed = 0;
+    out.bump = ripple + 0.009 * concrete * paved * Math.exp(-joint * joint);
+    out.grip = lerp(0.93 - 0.06 * concrete - 0.2 * film - 0.14 * out.water, 0.6 - 0.06 * film, gravel);
+  }
+
+  private soak(s: number, d: number, depth: number, out: SurfaceSample): void {
+    const under = smoothstep(0.004, 0.03, depth);
+    out.water = Math.max(out.water, under);
+    out.drag += depth * 17;
+    out.grip *= 1 - 0.26 * smoothstep(0.03, 0.15, depth);
+    out.bump += (noise2(s * 1.4, d * 1.4, 101) - 0.5) * depth * 0.16;
+  }
+
+  private sampleRoad(s: number, d: number, film: number, out: SurfaceSample): SurfaceSample {
     const a = Math.abs(d);
     const paved = d >= 0 ? this.course.pavedLeft() : this.course.pavedRight(s);
     const beyond = a - paved;

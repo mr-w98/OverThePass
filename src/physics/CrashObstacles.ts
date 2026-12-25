@@ -1,5 +1,6 @@
 import { Vector3 } from 'three';
 import { type Obstacle, ObstacleKind } from '../core/types';
+import { createFrame } from '../road/course';
 import type { Route } from '../road/route';
 import { type ObstacleField, breakImpulse, kindOf, materialOf, obstacleHeight } from './ObstacleField';
 
@@ -20,6 +21,8 @@ export interface CrashObstacle {
   uz: number;
   halfLength: number;
   halfWidth: number;
+  vx: number;
+  vz: number;
 }
 
 export interface CrashTouch {
@@ -37,10 +40,12 @@ export class CrashObstacles {
   private readonly found = new Set<Obstacle>();
   private readonly start = new Vector3();
   private readonly end = new Vector3();
+  private readonly frame = createFrame();
   private readonly touch: CrashTouch = { depth: 0, x: 0, y: 0, z: 0 };
   private centerS = NaN;
   private centerD = 0;
   private version = -1;
+  private moving = false;
 
   constructor(
     private readonly course: Route,
@@ -54,12 +59,15 @@ export class CrashObstacles {
     this.centerD = d;
     this.version = this.field.version;
     this.list.length = 0;
+    this.moving = false;
 
     for (const obstacle of this.field.collect(s, this.reach, this.found)) {
       const near = Math.min(obstacle.d, obstacle.endD ?? obstacle.d) - d;
       const far = d - Math.max(obstacle.d, obstacle.endD ?? obstacle.d);
       const size = obstacle.radius + (obstacle.box ? Math.hypot(obstacle.box.halfLength, obstacle.box.halfWidth) : 0);
       if (Math.max(near, far) > this.reach + size) continue;
+
+      if (obstacle.motion) this.moving = true;
 
       if (obstacle.box) {
         this.addBox(obstacle);
@@ -94,6 +102,8 @@ export class CrashObstacles {
       uz: -Math.cos(yaw) * Math.cos(turn) + Math.sin(yaw) * Math.sin(turn),
       halfLength,
       halfWidth,
+      vx: 0,
+      vz: 0,
     });
   }
 
@@ -124,12 +134,33 @@ export class CrashObstacles {
         uz: 0,
         halfLength: 0,
         halfWidth: 0,
+        vx: 0,
+        vz: 0,
       });
     }
   }
 
   follow(s: number, d: number): void {
     if (this.version !== this.field.version || !(Math.abs(s - this.centerS) < this.stride) || Math.abs(d - this.centerD) > this.stride) this.gather(s, d);
+    if (this.moving) this.carry();
+  }
+
+  private carry(): void {
+    for (const item of this.list) {
+      const { source } = item;
+      if (!source.motion) continue;
+
+      const { yaw, kappa } = this.course.frameAt(source.s, this.frame);
+      const { x, y, z } = this.course.toWorld(source.s, source.d, this.start);
+      const along = source.motion.s * (1 - source.d * kappa);
+      item.ax = x;
+      item.bx = x;
+      item.az = z;
+      item.bz = z;
+      item.top = y + obstacleHeight(source);
+      item.vx = -Math.sin(yaw) * along - Math.cos(yaw) * source.motion.d;
+      item.vz = -Math.cos(yaw) * along + Math.sin(yaw) * source.motion.d;
+    }
   }
 
   drop(obstacle: Obstacle): void {

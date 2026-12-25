@@ -52,6 +52,9 @@ export interface GameSettings {
   masterVolume: number;
   engineVolume: number;
   weatherVolume: number;
+  pursuitVolume: number;
+  gentleEnding: boolean;
+  chaseNotice: boolean;
   showFps: boolean;
 }
 
@@ -153,6 +156,9 @@ export const createDefaultSettings = (preset: Exclude<Preset, Preset.Custom>): G
   masterVolume: 0.8,
   engineVolume: 1,
   weatherVolume: 1,
+  pursuitVolume: 1,
+  gentleEnding: false,
+  chaseNotice: false,
   showFps: false,
 });
 

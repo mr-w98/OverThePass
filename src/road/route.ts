@@ -11,7 +11,7 @@ export interface Route {
   groundHeight(x: number, z: number, hint?: number): number;
   crossHeight(s: number, d: number, frame?: CourseFrame): number;
   toWorld(s: number, d: number, out?: Vector3): Vector3;
-  headingError(yaw: number, s: number): number;
+  headingError(yaw: number, s: number, d?: number): number;
   yawAhead(state: RideState, reach: number): number;
   gradeAhead(state: RideState, reach: number): number;
   pavedLeft(): number;
@@ -22,6 +22,8 @@ export interface Route {
   canopyAt(s: number): number;
   sideRise(s: number, side: number): number;
   sideSlope(s: number, side: number): number;
+  bendAt?(s: number, d: number, at: number): number;
+  laneAt?(s: number, d: number): number;
 }
 
 export interface SurfaceMap {
@@ -40,8 +42,10 @@ export interface RideRules {
   start(): RidePose;
   steady(state: RideState, field: ObstacleField): boolean;
   resume(safe: Readonly<RidePose>, field: ObstacleField, state: RideState): RidePose;
-  remount(state: RideState, field: ObstacleField): RidePose;
+  remount(state: RideState, field: ObstacleField, fell: Readonly<RidePose>): RidePose;
 }
+
+const LANE = -1.6;
 
 export class Territory implements Route, SurfaceMap {
   constructor(
@@ -82,8 +86,16 @@ export class Territory implements Route, SurfaceMap {
     return this.route.toWorld(s, d, out);
   }
 
-  headingError(yaw: number, s: number): number {
-    return this.route.headingError(yaw, s);
+  headingError(yaw: number, s: number, d?: number): number {
+    return this.route.headingError(yaw, s, d);
+  }
+
+  bendAt(s: number, d: number, at: number): number {
+    return this.route.bendAt?.(s, d, at) ?? this.route.frameAt(at).kappa;
+  }
+
+  laneAt(s: number, d: number): number {
+    return this.route.laneAt?.(s, d) ?? LANE;
   }
 
   yawAhead(state: RideState, reach: number): number {

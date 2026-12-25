@@ -19,9 +19,9 @@ const scope = self as unknown as {
 
 let course: Course | null = null;
 
-const travel = (seed: number, kind: string, params: JobSpan): JobOutput<unknown> => {
-  course ??= new Course(seed);
-  if (course.seed !== seed) course.reset(seed);
+const travel = (seed: number, trial: number, kind: string, params: JobSpan): JobOutput<unknown> => {
+  course ??= new Course(seed, trial);
+  if (course.seed !== seed || course.trial !== trial) course.reset(seed, trial);
 
   course.ensure(Math.max(0, params.from - 700), params.to + 900);
 
@@ -29,11 +29,11 @@ const travel = (seed: number, kind: string, params: JobSpan): JobOutput<unknown>
 };
 
 scope.onmessage = (event): void => {
-  const { id, map, epoch, seed, kind, params } = event.data;
+  const { id, map, epoch, seed, trial, kind, params } = event.data;
   const began = performance.now();
 
   try {
-    const { result, transfer } = map === MapId.Ridge ? ridges[kind](seed, params) : travel(seed, kind, params);
+    const { result, transfer } = map === MapId.Ridge ? ridges[kind](seed, params) : travel(seed, trial, kind, params);
     scope.postMessage({ id, map, epoch, result, elapsed: performance.now() - began }, transfer);
   } catch (error) {
     scope.postMessage({ id, map, epoch, error: kind + ': ' + (error instanceof Error ? error.message : String(error)), elapsed: performance.now() - began }, []);

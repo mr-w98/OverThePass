@@ -1,0 +1,124 @@
+body[data-screen='notice'] [data-view='notice'],
+body[data-screen='unready'] [data-view='unready'],
+body[data-screen='ending'] [data-view='ending'],
+body[data-screen='caught'] [data-view='caught'] {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.18s ease 0.07s;
+}
+
+body[data-screen='notice'] .veil,
+body[data-screen='unready'] .veil {
+  opacity: 0.86;
+}
+
+.warning {
+  padding-top: 12.5vh;
+}
+
+.warning p {
+  max-width: 24em;
+  font-weight: 600;
+  margin-top: 0.7em;
+  font-size: max(15px, 25 * var(--u));
+  line-height: 1.6;
+  word-break: keep-all;
+  text-wrap: pretty;
+}
+
+.warning .item[aria-pressed='true'] small {
+  color: var(--lamp);
+}
+
+.ending {
+  pointer-events: none;
+}
+
+#skip {
+  position: absolute;
+  right: calc(env(safe-area-inset-right) + max(14px, 40 * var(--u)));
+  bottom: calc(env(safe-area-inset-bottom) + max(14px, 36 * var(--u)));
+  display: flex;
+  gap: 0.6em;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 0.6em;
+  font-size: max(14px, 21 * var(--u));
+  color: var(--faded);
+  text-shadow: 0 0 3px rgba(10, 12, 10, 0.9), 0 0 10px rgba(10, 12, 10, 0.7);
+  pointer-events: auto;
+}
+
+.caught {
+  padding-top: 27vh;
+}
+
+body[data-screen='caught'] [data-view='caught'] {
+  transition: opacity 0.7s ease 0.25s;
+}
+
+.tally {
+  display: flex;
+  gap: max(28px, 64 * var(--u));
+  margin: max(14px, 30 * var(--u)) 0 0;
+}
+
+.tally dt {
+  font-size: max(13px, 21 * var(--u));
+  color: var(--faded);
+}
+
+.tally dd {
+  margin: 0.1em 0 0;
+  font-size: max(24px, 52 * var(--u));
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+body[data-record] #caught-best {
+  color: var(--lamp);
+}
+
+#briefing {
+  position: absolute;
+  bottom: 50vh;
+  left: var(--edge);
+  display: grid;
+  gap: 0.35em;
+  max-width: 24em;
+  font-size: max(17px, 30 * var(--u));
+  font-weight: 600;
+  line-height: 1.4;
+  word-break: keep-all;
+  text-shadow: 0 0 3px rgba(10, 12, 10, 0.85), 0 0 14px rgba(10, 12, 10, 0.7);
+  opacity: 0;
+  transition: opacity 0.5s ease;
+  pointer-events: none;
+}
+
+#briefing.shown {
+  opacity: 1;
+}
+
+body:not([data-screen='riding'], [data-screen='crashed']) #briefing {
+  opacity: 0;
+  transition: none;
+}
+
+@media (max-height: 460px) {
+  .warning {
+    padding-top: 9vh;
+  }
+
+  .caught {
+    padding-top: 16vh;
+  }
+
+  .title .item {
+    min-height: 40px;
+    padding-top: 7px;
+    padding-bottom: 7px;
+  }
+}

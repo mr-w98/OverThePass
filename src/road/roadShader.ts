@@ -22,6 +22,10 @@ out vec4 outColor;
 
 __ATMOSPHERE__
 
+#ifdef CHASE
+#define NIGHT_PAINT 0.5
+#endif
+
 uniform sampler2D uCracked;
 uniform sampler2D uCrackedNormal;
 uniform sampler2D uAggregate;
@@ -578,6 +582,14 @@ void main() {
     open = mix(open, traced.rgb, traced.a);
   }
 
+#ifdef CHASE
+  vec3 lampGlow = surface * lampLight(normal, vWorld) * (2.1 - 1.1 * flood);
+  lampGlow += lampShine(normal, view, gloss, vWorld) * (0.16 + strength * 1.5);
+  lampGlow += TAIL_TINT * tailThrown(vWorld) * (surface * 0.2 + 0.005 * flood + 0.028 * strength);
+  vec3 fromHead = vWorld - uFront.xyz;
+  float kept = smoothstep(2.0, 11.0, length(fromHead)) / (1.0 + dot(fromHead, fromHead) * 0.00004);
+  lampGlow += paintColor * paint * mix(0.5, 1.0, paintLeft) * headSpread(vWorld) * kept * NIGHT_PAINT * (1.0 - 0.7 * pool) * boltShade(vWorld);
+#else
   vec3 lampGlow = vec3(0.0);
 
   for (int i = 0; i < LAMP_COUNT; i++) {
@@ -603,6 +615,7 @@ void main() {
     float bounced = pow(max(dot(view, -dir), 0.0), 24.0);
     lampGlow += vec3(0.92, 0.96, 1.0) * glow * (vec3(dot(surface, vec3(0.333))) * max(dot(normal, -dir), 0.0) * 2.6 + shine * 0.2 * gloss + paint * paintLeft * (0.035 + 0.06 * bounced) * (1.0 - pool));
   }
+#endif
 
   vec3 ambient = uAmbientSky * (1.0 + 0.9 * dot(normal.xz - up.xz, uSunDirection.xz)) + uSunColor * max(dot(normal, uSunDirection), 0.0) * 0.32;
   ambient *= 1.0 - 0.42 * uCanopy;

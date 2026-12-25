@@ -1,6 +1,7 @@
 import { Vector2, Vector3 } from 'three';
 import { type Bay, createFrame } from '../road/course';
 import type { Route } from '../road/route';
+import { eventRoof } from '../weather/eventRoof';
 
 const INNER = -4.4;
 const OUTER = -9.2;
@@ -14,10 +15,14 @@ export class ShelterRoof {
 
   private readonly frame = createFrame();
   private current: Bay | null = null;
+  private hall = 0;
 
   constructor(private readonly course: Route) {}
 
   follow(s: number): void {
+    if (eventRoof.id !== this.hall) this.settle();
+    if (this.hall !== 0) return;
+
     const bay = this.course.nearestBay(s);
     const near = s > bay.shelterStart - REACH && s < bay.shelterEnd + REACH ? bay : null;
 
@@ -37,6 +42,20 @@ export class ShelterRoof {
     this.center.y += HEIGHT;
     this.tangent.set(-Math.sin(this.frame.yaw), -Math.cos(this.frame.yaw));
     this.half.set((near.shelterEnd - near.shelterStart) / 2, (INNER - OUTER) / 2);
+  }
+
+  private settle(): void {
+    this.hall = eventRoof.id;
+    this.current = null;
+    this.center.y = -1e5;
+    if (this.hall === 0) return;
+
+    const { s, middle, halfLength, halfDepth } = eventRoof;
+    this.course.frameAt(s, this.frame);
+    this.course.toWorld(s, middle, this.center);
+    this.center.y += HEIGHT;
+    this.tangent.set(-Math.sin(this.frame.yaw), -Math.cos(this.frame.yaw));
+    this.half.set(halfLength, halfDepth);
   }
 
   covers(x: number, y: number, z: number, velocity: Vector3): boolean {
@@ -59,6 +78,7 @@ export class ShelterRoof {
 
   forget(): void {
     this.current = null;
+    this.hall = 0;
     this.center.y = -1e5;
   }
 }

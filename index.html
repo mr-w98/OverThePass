@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#141714" />
     <title>고개 너머</title>
-    <meta name="claude:search" content="비 내리는 산길을 1인칭으로 달리는 3D 오토바이 게임입니다. 스크램블러 바이크로 3.6 km 떨어진 쉼터까지 가거나 끝없는 길을 계속 달립니다. 해 질 녘 산비탈과 능선을 자유롭게 달리는 노을 능선도 고를 수 있습니다. 젖은 아스팔트와 안개, 비가 실시간으로 그려지고, 충돌하면 바이크가 부서지며 파손 상태를 3D로 볼 수 있습니다. First-person motorcycle riding game, rainy mountain road, 3D driving simulator." />
+    <meta name="claude:search" content="비 내리는 산길을 1인칭으로 달리는 3D 오토바이 게임입니다. 고개 너머 3.6 km 떨어진 쉼터에 정차하거나, 쉼터를 지나 끝없이 달립니다. ‘노을 능선’에서는 해 질 녘 산비탈을 길 없이 넘고, 공포 모드 ‘동승자’에서는 비 오는 밤길에서 뒤쫓아 오는 괴물을 따돌립니다. 부딪히면 바이크가 부서지고, 어디가 망가졌는지 3D로 돌려 볼 수 있습니다. First-person motorcycle riding game, rainy mountain road, 3D driving simulator." />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   </head>
   <body data-screen="loading" data-input="keyboard">
@@ -37,6 +37,7 @@
           <button class="item" id="start" type="button"><span>쉼터까지</span><small>3.6 km</small></button>
           <button class="item" id="start-endless" type="button"><span>끝없는 길</span><small id="best">쉼터를 지나 계속</small></button>
           <button class="item" id="start-ridge" type="button"><span>노을 능선</span><small>산마루를 넘어 들판까지</small></button>
+          <button class="item" id="start-chase" type="button"><span>동승자</span><small id="chase-best">공포 추격 · 붙잡힐 때까지</small></button>
           <button class="item" data-open="settings" type="button"><span>설정</span></button>
         </nav>
         <dl class="legend keyboard-only"></dl>
@@ -54,6 +55,42 @@
           <button class="item" id="condition-open" type="button"><span>바이크 상태</span></button>
           <button class="item" data-open="settings" type="button"><span>설정</span></button>
           <button class="item" id="restart" type="button"><span>처음부터</span></button>
+          <button class="item" data-home type="button"><span>첫 화면으로</span></button>
+        </nav>
+      </section>
+
+      <section class="screen warning" data-view="notice" aria-labelledby="notice-title">
+        <h2 id="notice-title">동승자</h2>
+        <p>비 오는 밤길에서 괴물에게 쫓기는 공포 모드입니다. 갑자기 비명이 터지거나 번개에 화면이 밝아지고, 맞으면 크게 흔들립니다.</p>
+        <p>붙잡히면 팔이 뜯기고 뼈가 꺾이는 장면이 1인칭으로 나옵니다. ‘잔인한 연출 줄이기’를 켜면 다치기 전에 끝나고 번개도 약해집니다.</p>
+        <nav class="menu" aria-label="시작하기 전에">
+          <button class="item" id="notice-start" type="button"><span>시작</span></button>
+          <button class="item" id="notice-gentle" type="button" aria-pressed="false"><span>잔인한 연출 줄이기</span><small></small></button>
+          <button class="item" id="notice-back" type="button"><span>돌아가기</span></button>
+        </nav>
+      </section>
+
+      <section class="screen warning" data-view="unready" role="alert" aria-labelledby="unready-title">
+        <h2 id="unready-title">‘동승자’를 불러오지 못했습니다</h2>
+        <p>네트워크 연결이 끊어졌다면 연결한 뒤 다시 불러오세요. 다른 길은 그대로 달릴 수 있습니다.</p>
+        <nav class="menu" aria-label="불러오지 못한 뒤">
+          <button class="item" id="unready-retry" type="button"><span>다시 불러오기</span></button>
+          <button class="item" id="unready-back" type="button"><span>돌아가기</span></button>
+        </nav>
+      </section>
+
+      <section class="screen ending" data-view="ending" aria-label="붙잡힌 뒤">
+        <button id="skip" type="button">건너뛰기<kbd class="keyboard-only">Enter</kbd></button>
+      </section>
+
+      <section class="screen caught" data-view="caught" aria-labelledby="caught-title">
+        <h2 id="caught-title">한 사람 더</h2>
+        <dl class="tally">
+          <div><dt>달아난 거리</dt><dd id="caught-distance"></dd></div>
+          <div><dt>최고 기록</dt><dd id="caught-best"></dd></div>
+        </dl>
+        <nav class="menu" aria-label="다시 달리거나 돌아가기">
+          <button class="item" id="caught-again" type="button"><span>다시 달리기</span></button>
           <button class="item" data-home type="button"><span>첫 화면으로</span></button>
         </nav>
       </section>
@@ -93,12 +130,13 @@
       <div class="pad brake" id="touch-brake"><span>제동</span></div>
       <div class="pad throttle" id="touch-throttle"><span>가속</span></div>
       <button class="corner" id="touch-recover" type="button" tabindex="-1">복귀</button>
-      <button class="corner" id="touch-pause" type="button" tabindex="-1">멈춤</button>
+      <button class="corner" id="touch-pause" type="button" tabindex="-1">일시정지</button>
     </div>
 
     <div id="platform"><claude-people></claude-people><claude-comment></claude-comment><claude-share></claude-share></div>
 
     <p id="hint" role="status"></p>
+    <p id="briefing" role="status"><span>손으로 땅을 치며 쫓아옵니다.</span><span>그 소리가 끊기면 손이 날아옵니다. 옆으로 피하세요.</span><span>브레이크를 잡으면 거울에 보이지만 가까워집니다.</span></p>
 
     <div id="milestone" aria-hidden="true"></div>
 

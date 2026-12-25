@@ -1,5 +1,6 @@
 import { BufferAttribute, BufferGeometry, Group, Matrix4, Mesh, type Texture, type Vector3, Vector4 } from 'three';
 import type { Obstacle } from '../../core/types';
+import { MODEL_INDEX, type ModelName } from './models';
 import type { Route } from '../../road/route';
 import type { Breakage } from './Breakage';
 import type { PropField } from './PropField';
@@ -11,6 +12,12 @@ import { SPAN_STRIDE, layWire } from './wireBuilder';
 interface WireSet {
   mesh: Mesh;
   spans: Float32Array;
+}
+
+export interface StandingProp {
+  id: number;
+  s: number;
+  d: number;
 }
 
 interface FallingWire {
@@ -31,6 +38,7 @@ export interface PropChunk {
   places: Float32Array;
   extra: number[];
   ids: number[];
+  obstacles: readonly Obstacle[];
   meshes: Mesh[];
   wires: WireSet | null;
 }
@@ -103,7 +111,7 @@ export class PropChunks {
     const x = data.originX - course.origin.x;
     const y = data.originY;
     const z = data.originZ - course.origin.z;
-    const chunk: PropChunk = { originX: data.originX, originY: y, originZ: data.originZ, slots: new Int32Array(count), models: data.models, places: data.places, extra: [], ids: [], meshes: [], wires: null };
+    const chunk: PropChunk = { originX: data.originX, originY: y, originZ: data.originZ, slots: new Int32Array(count), models: data.models, places: data.places, extra: [], ids: [], obstacles: data.obstacles, meshes: [], wires: null };
 
     for (let i = 0; i < count; i++) {
       const p = data.poses.subarray(i * 12, i * 12 + 12);
@@ -178,6 +186,31 @@ export class PropChunks {
     this.falling = this.falling.filter(({ wires }) => wires !== chunk.wires);
     this.chunks.delete(index);
     this.onObstacles?.(`props:${index}`, null);
+  }
+
+  standing(model: ModelName, s: number, side: number, reach: number): StandingProp | null {
+    const wanted = MODEL_INDEX[model];
+    let nearest: StandingProp | null = null;
+
+    for (const { obstacles } of this.chunks.values()) {
+      for (const { id = 0, s: at, d } of obstacles) {
+        if (at < s || at > s + reach || d * side <= 0 || (nearest && nearest.s <= at)) continue;
+
+        const owner = this.owners.get(id);
+        if (owner && owner.chunk.models[owner.at] === wanted) nearest = { id, s: at, d };
+      }
+    }
+
+    return nearest;
+  }
+
+  uproot(id: number): void {
+    const owner = this.owners.get(id);
+    if (!owner) return;
+
+    this.owners.delete(id);
+    const { chunk, at } = owner;
+    this.field.hide(chunk.slots[at]);
   }
 
   breakProp(id: number, velocity: Vector3, _time: number): void {

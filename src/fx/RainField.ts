@@ -1,5 +1,6 @@
 import { BufferAttribute, GLSL3, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, NormalBlending, type PerspectiveCamera, ShaderMaterial, Vector2, Vector3 } from 'three';
 import { Random } from '../core/math';
+import { underChase } from '../render/atmosphere';
 import { FX_FUNCTIONS, FX_PARS, type FxUniforms } from './fxShared';
 import type { ShelterRoof } from './shelterRoof';
 
@@ -22,6 +23,10 @@ uniform float uDensity;
 uniform float uPatchy;
 uniform float uOpacity;
 uniform vec2 uNearFade;
+uniform float uGloom;
+#ifdef HAUNTED
+uniform vec4 uBolt;
+#endif
 ${FX_PARS}
 ${FX_FUNCTIONS}
 
@@ -111,7 +116,10 @@ void main() {
   float toward = max(dot(middle / range, uSunDirection), 0.0);
   light += uSunColor * (0.03 + 0.24 * pow(toward, 5.0)) * (1.0 - 0.8 * uCanopy);
 
-  vec3 lamp = headlightAt(world) * mix(0.1, 0.24, uStorm) + roofGlow(middle);
+  vec3 lamp = headlightAt(world) * (mix(0.1, 0.24, uStorm) * (1.0 + 0.9 * uGloom)) + roofGlow(middle);
+#ifdef HAUNTED
+  lamp += headlightAt(world) * 0.22 + vec3(0.79, 0.9, 1.1) * (uBolt.w * 0.045);
+#endif
   float thin = sqrt(min(1.0, 2.0 * radius / max(length(streak), 1e-3)));
   float bright = (0.36 + 1.25 * aTrait.z * aTrait.z * aTrait.z) * mix(0.8, 1.25, uStorm);
   float strength = uOpacity * thin * bright * coverage * (1.0 + min(dot(lamp, vec3(0.33)), 1.4));
@@ -202,6 +210,7 @@ export class RainShellMesh {
       blending: NormalBlending,
     });
 
+    underChase(material);
     this.mesh = new Mesh(geometry, material);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = order;

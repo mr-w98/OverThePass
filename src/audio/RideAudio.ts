@@ -13,19 +13,33 @@ const LEAP = 45;
 
 const unit = (value: number): number => clamp(Number.isFinite(value) ? value : 0, 0, 1);
 
-const loudness = (value: number): number => {
+export interface SoundGuest {
+  open(context: BaseAudioContext, mixer: AudioWorkletNode): void;
+  close(): void;
+  rideStopped(): void;
+}
+
+export interface SoundHost {
+  readonly surroundings: Readonly<Surroundings> | null;
+  host(guest: SoundGuest | null): void;
+  calm(): void;
+}
+
+export const loudness = (value: number): number => {
   const level = unit(value);
 
   return level * level;
 };
 
-export class RideAudio {
+export class RideAudio implements SoundHost {
+  surroundings: Surroundings | null = null;
+
   private context: AudioContext | null = null;
   private node: AudioWorkletNode | null = null;
+  private guest: SoundGuest | null = null;
   private volumeNode: GainNode | null = null;
   private gate: GainNode | null = null;
   private starting: Promise<void> | null = null;
-  private surroundings: Surroundings | null = null;
   private suspendTimer = 0;
   private place = 0;
   private quiet = true;
@@ -69,7 +83,7 @@ export class RideAudio {
     if (this.disposed) return;
 
     this.node = new AudioWorkletNode(context, 'storm-sound', {
-      numberOfInputs: 0,
+      numberOfInputs: 1,
       numberOfOutputs: 1,
       outputChannelCount: [2],
       processorOptions: { seed: Math.floor(Math.random() * 0xffffffff) },
@@ -79,10 +93,34 @@ export class RideAudio {
     this.node.connect(this.volumeNode).connect(this.gate).connect(context.destination);
     this.quiet = true;
     this.applyGate(0.25);
+    if (this.guest) this.seat(this.guest);
 
     void loadNatureClips((clip) => {
       this.post({ type: 'clip', clip });
     });
+  }
+
+  host(guest: SoundGuest | null): void {
+    if (this.guest === guest) return;
+
+    if (this.guest && this.node) {
+      this.guest.close();
+      this.post({ type: 'guest', present: false });
+    }
+
+    this.guest = guest;
+    if (guest) this.seat(guest);
+  }
+
+  private seat(guest: SoundGuest): void {
+    if (!this.context || !this.node) return;
+
+    this.post({ type: 'guest', present: true });
+    guest.open(this.context, this.node);
+  }
+
+  calm(): void {
+    this.post({ type: 'calm' });
   }
 
   private post(message: SoundMessage): void {
@@ -156,6 +194,7 @@ export class RideAudio {
     this.controls.clear();
     this.surroundings?.refresh();
     this.post({ type: 'reset' });
+    this.guest?.rideStopped();
   }
 
   pause(): void {
@@ -181,6 +220,7 @@ export class RideAudio {
   dispose(): void {
     if (this.disposed) return;
 
+    this.host(null);
     this.disposed = true;
     window.clearTimeout(this.suspendTimer);
     this.node?.disconnect();

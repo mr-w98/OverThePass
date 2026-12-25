@@ -129,6 +129,9 @@ interface Item {
 }
 
 interface Options {
+  room?: number;
+  wide?: number;
+  tall?: number;
   yaw?: number;
   sink?: number;
   lean?: number;
@@ -144,6 +147,30 @@ const pack = (items: Item[], originX: number, originZ: number): Placed => {
   });
 
   return { kinds, data };
+};
+
+const CLIFF_ROOM = 9;
+const ROCK_ROOM = 1.6;
+
+const CLIFF_WIDE = 5.4;
+const ROCK_WIDE = 1.7;
+const OVERHEAD = 2.4;
+
+const screenOf = (kind: Plant, scale: number): Pick<Options, 'wide' | 'tall'> => {
+  const spec = SPECIES[kind];
+  if (spec.kind === 'timber') return { wide: 0.5 * scale, tall: 0.7 * scale };
+  if (spec.kind === 'shrub') return { wide: spec.spread * scale, tall: spec.height * scale };
+
+  const bare = spec.kind === 'broadleaf' && spec.clear * scale > OVERHEAD;
+
+  return { wide: bare ? spec.trunk * 2 * scale : spec.spread * 0.7 * scale, tall: spec.height * scale };
+};
+
+const roomOf = (kind: Plant): number => {
+  const spec = SPECIES[kind];
+  if (spec.kind === 'timber') return spec.length * 0.55;
+
+  return spec.kind === 'shrub' ? spec.spread : spec.spread * 0.85;
 };
 
 class Planter {
@@ -189,7 +216,8 @@ class Planter {
     const leanX = random.range(-lean, lean);
     const leanZ = random.range(-lean, lean);
     const seed = random.next();
-    if (s < 3 || inBay(course, s, d, margin)) return false;
+    if (s < 3 || inBay(course, s, d, margin) || course.reserved(s, d, Math.max(margin, options.room ?? 0) + 0.4)) return false;
+    if (options.tall !== undefined && course.viewGap(s, d, options.wide ?? 0.4) < options.tall) return false;
 
     course.toWorld(s, d, place);
     if (insideDisc(this.discs, place.x, place.z, margin)) return false;
@@ -224,7 +252,7 @@ class Planter {
     const clearance = this.clearance(s, Math.sign(d), tree);
     if (Math.abs(d) < (low ? clearance * 0.72 : clearance)) return;
 
-    const stands = this.settle(this.plants, kind, s, d, scale, tree ? 1.7 : 0.7, options);
+    const stands = this.settle(this.plants, kind, s, d, scale, tree ? 1.7 : 0.7, { ...options, room: roomOf(kind) * scale, ...screenOf(kind, scale) });
     if (!stands || Math.abs(d) > TOUCH_REACH) return;
 
     const spec = SPECIES[kind];
@@ -253,7 +281,7 @@ class Planter {
   rock(kind: number, s: number, d: number, scale: number, options: Options = {}): void {
     if (Math.abs(d) < this.clearance(s, Math.sign(d), false) * 0.75) return;
 
-    if (!this.settle(this.rocks, kind, s, d, scale, 0.4, options)) return;
+    if (!this.settle(this.rocks, kind, s, d, scale, 0.4, { ...options, room: scale * (kind >= ROCK_SHAPES ? CLIFF_ROOM : ROCK_ROOM), wide: scale * (kind >= ROCK_SHAPES ? CLIFF_WIDE : ROCK_WIDE), tall: scale * ROCK_BLOCKS[kind].top })) return;
 
     const rock = this.rocks[this.rocks.length - 1];
     const sink = this.bed(rock, options.sink ?? 0.08);

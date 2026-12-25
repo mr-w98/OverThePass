@@ -1,7 +1,7 @@
 import { AdditiveBlending, type DataTexture, type IUniform, Matrix4, MeshDepthMaterial, MeshPhysicalMaterial, MeshStandardMaterial, type Texture, Vector2, Vector3, Vector4 } from 'three';
 import type { WebGLProgramParametersWithUniforms } from 'three';
 import { Quality } from '../core/types';
-import { atmosphere } from '../render/atmosphere';
+import { atmosphere, underChase } from '../render/atmosphere';
 import { SPACE } from './bikeAsset';
 import { createPalette, Glow } from './bikePalette';
 import { BIKE_ZONES } from './bikeZones';
@@ -20,6 +20,7 @@ export interface BikeUniforms {
   uBikeScrape: IUniform<Vector2>;
   uBikeParts: IUniform<number[]>;
   uBikeTail: IUniform<number>;
+  uBikeStop: IUniform<number>;
   uBikeRing: IUniform<number>;
   uBikeLamp: IUniform<number>;
   uBikeCrack: IUniform<Vector2>;
@@ -38,6 +39,9 @@ export interface BikeUniforms {
   uBikeHeld: IUniform<Vector3>;
   uBikeBow: IUniform<Vector3[]>;
   uBikeGlare: IUniform<Vector3>;
+  uBikeShard: IUniform<Vector2>;
+  uBikeShiver: IUniform<Vector2>;
+  uBikeBreath: IUniform<Vector2>;
 }
 
 export interface StatusUniforms {
@@ -64,6 +68,7 @@ export const createBikeUniforms = (detail: Texture, drops: Texture): BikeUniform
   uBikeScrape: { value: new Vector2() },
   uBikeParts: { value: new Array<number>(PART_COUNT).fill(1) },
   uBikeTail: { value: 0.35 },
+  uBikeStop: { value: 0 },
   uBikeRing: { value: 1 },
   uBikeLamp: { value: 1 },
   uBikeCrack: { value: new Vector2() },
@@ -82,6 +87,9 @@ export const createBikeUniforms = (detail: Texture, drops: Texture): BikeUniform
   uBikeHeld: { value: new Vector3() },
   uBikeBow: { value: Array.from({ length: CABLE_COUNT }, () => new Vector3()) },
   uBikeGlare: { value: new Vector3() },
+  uBikeShard: { value: new Vector2() },
+  uBikeShiver: { value: new Vector2() },
+  uBikeBreath: { value: new Vector2() },
 });
 
 const glsl = (value: number): string => value.toFixed(5);
@@ -121,6 +129,14 @@ const TOUCHED: [Vector3, number][] = [
   [new Vector3(0.36, 1.09, -0.368), 0.034],
   [new Vector3(-0.36, 1.09, -0.368), 0.034],
 ];
+const MIRROR_NECK = new Vector3(0.352, 1.236, -0.35);
+
+export const onMirrorHead = (x: number, y: number): boolean => {
+  return Math.abs(x) > MIRROR_NECK.x && y > 1.15;
+};
+
+const PLAIN_CURVE = 2.7;
+export const CHASE_CURVE = 1.45;
 const PALM = [0.294, 0.32, 0.412, 0.438];
 const PADS = [0.3467, 0.3724];
 
@@ -161,6 +177,16 @@ mat4 bikeCableTurn(float reach) {
 }
 #endif
 #include <common>
+#ifdef HAUNTED
+uniform vec2 uBikeShiver;
+
+float bikeShiver(vec3 p) {
+  float swing = p.x < 0.0 ? uBikeShiver.x : uBikeShiver.y;
+  float height = clamp((p.y - 1.1) * 7.0, 0.0, 1.0);
+
+  return swing * height * height;
+}
+#endif
 
 void bikeDent(inout vec3 p, inout vec3 bent, vec3 n, vec3 center, float radius, float depth) {
   vec3 away = (p - center) * vec3(1.0, 1.35, 0.78);
@@ -211,7 +237,12 @@ vBikeSurface = texelFetch(uBikePalette, ivec2(bikeSlot, 1), 0);
 vBikeExtra = texelFetch(uBikePalette, ivec2(bikeSlot, 2), 0);
 
 if (int(vBikeExtra.w + 0.5) == ${Glow.Mirror}) {
-  objectNormal = normalize(objectNormal + (bikePoint - ${point(BIKE.mirrorCenter)} * vec3(sign(bikePoint.x), 1.0, 1.0)) * 2.7);
+#ifdef HAUNTED
+  objectNormal = normalize(objectNormal + (bikePoint - ${point(BIKE.mirrorCenter)} * vec3(sign(bikePoint.x), 1.0, 1.0)) * ${CHASE_CURVE});
+  objectNormal = normalize(objectNormal + vec3(0.35, 1.0, 0.0) * bikeShiver(bikePoint) * 5.0);
+#else
+  objectNormal = normalize(objectNormal + (bikePoint - ${point(BIKE.mirrorCenter)} * vec3(sign(bikePoint.x), 1.0, 1.0)) * ${PLAIN_CURVE});
+#endif
 }
 
 vBikeWear = 0.0;
@@ -234,7 +265,20 @@ transformed = (transformed - BIKE_LOW) / BIKE_SPAN;
 #else
 transformed = (bikePoint - BIKE_LOW) / BIKE_SPAN;
 #endif
-transformed *= uBikeParts[int(aTag.y + 0.5)];`;
+#ifdef HAUNTED
+int bikePiece = int(aTag.y + 0.5);
+
+if (bikePiece == 1 || bikePiece == 2) {
+  vec3 bikeHere = (transformed * BIKE_SPAN) + BIKE_LOW;
+  if (uBikeParts[bikePiece] < 0.5 && abs(bikeHere.x) > ${glsl(MIRROR_NECK.x)} && bikeHere.y > 1.15) bikeHere = ${point(MIRROR_NECK)} * vec3(sign(bikeHere.x), 1.0, 1.0);
+  bikeHere += vec3(0.35, 0.25, 1.0) * bikeShiver(bikeHere);
+  transformed = (bikeHere - BIKE_LOW) / BIKE_SPAN;
+} else {
+  transformed *= uBikeParts[bikePiece];
+}
+#else
+transformed *= uBikeParts[int(aTag.y + 0.5)];
+#endif`;
 
 const FRAGMENT_HEAD = `
 #include <common>
@@ -270,6 +314,36 @@ uniform float uBikeSceneReady;
 uniform sampler2D uBikeMirror;
 uniform mat4 uBikeMirrorMatrix;
 uniform float uBikeMirrorReady;
+uniform vec4 uRear;
+#ifdef HAUNTED
+uniform vec2 uBikeShard;
+uniform vec2 uBikeBreath;
+uniform float uBikeStop;
+
+float mirrorCracks(vec2 p, float amount, float size, float foot) {
+  float reach = size * (0.35 + amount * 1.5);
+  float width = foot * 0.75 + 0.00008;
+  float lines = 0.0;
+
+  for (int i = 0; i < 9; i++) {
+    float turn = float(i) * 0.698 + fract(float(i) * 0.618) * 0.5;
+    float most = reach * (0.45 + 0.55 * fract(float(i) * 0.371 + 0.2));
+    vec2 along = vec2(cos(turn), sin(turn));
+    float ahead = dot(p, along);
+    float wander = (textureLod(uBikeDetail, vec2(ahead * 9.0, turn), 2.0).b - 0.5) * 0.0026;
+    float line = 1.0 - smoothstep(width * 0.35, width, abs(dot(p, vec2(-along.y, along.x)) + wander));
+    lines = max(lines, line * min(1.0, 0.00034 / width) * step(0.0, ahead) * (1.0 - smoothstep(most * 0.75, most, ahead)));
+  }
+
+  float turn = atan(p.y, p.x);
+  float facet = length(p) * cos(mod(turn + 0.2, 0.698) - 0.349);
+  float web = size * 0.17;
+  float near = abs(facet - web * (1.0 + step(web * 1.6, facet) * 1.3));
+  float ring = (1.0 - smoothstep(width * 0.3, width, near)) * min(1.0, 0.0003 / width);
+
+  return max(lines, ring * 0.7 * step(facet, reach * 0.6));
+}
+#endif
 uniform mat4 projectionMatrix;
 #else
 uniform vec2 uBikeCrack;
@@ -604,10 +678,30 @@ clearcoatSpecularDirect = min(clearcoatSpecularDirect, bikeGlint);
 
 const FRAGMENT_OUTPUT = `
 #ifdef BIKE_PALETTE
+#ifdef HAUNTED
+float mirrorFoot = max(fwidth(vBikePoint.x), fwidth(vBikePoint.y));
+#endif
 if (int(vBikeExtra.w + 0.5) == ${Glow.Mirror} && uBikeSceneReady > 0.5) {
   vec3 mirrorFace = normal;
 #ifdef USE_CLEARCOAT
-  mirrorFace = normalize(mix(normal, bikeCoatNormal, bikeBead * 0.85));
+  mirrorFace = normalize(mix(normal, bikeCoatNormal, bikeBead * 0.85 * (1.0 - uRear.z)));
+#else
+  if (uRear.z > 0.0) mirrorFace = normalize(mix(normal, bikeCoatNormal, uRear.z));
+#endif
+#ifdef HAUNTED
+  float mirrorSide = sign(vBikePoint.x);
+  vec2 mirrorPane = vec2((vBikePoint.x - ${glsl(BIKE.mirrorCenter.x)} * mirrorSide) * mirrorSide, vBikePoint.y - ${glsl(BIKE.mirrorCenter.y)});
+  float mirrorHurt = mirrorSide < 0.0 ? uBikeShard.x : uBikeShard.y;
+  float mirrorCrack = 0.0;
+
+  if (mirrorHurt > 0.02) {
+    vec2 struck = mirrorPane - vec2(0.021, 0.008);
+    mirrorCrack = mirrorCracks(struck, mirrorHurt, 0.085, mirrorFoot);
+    float shardTurn = floor((atan(struck.y, struck.x) + 0.2) / 0.698);
+    float shardRing = step(0.0145, length(struck));
+    vec2 shardTilt = vec2(bikeHash(vec2(shardTurn, shardRing) + 3.1), bikeHash(vec2(shardRing, shardTurn) + 7.7)) - 0.5;
+    mirrorFace = normalize(mirrorFace + (viewMatrix * vec4(shardTilt, 0.0, 0.0)).xyz * 0.13 * mirrorHurt);
+  }
 #endif
   vec3 mirrorNormal = transformDirectionByInverseViewMatrix(mirrorFace, viewMatrix);
   vec3 mirrorEye = transformDirectionByInverseViewMatrix(normalize(vViewPosition), viewMatrix);
@@ -616,8 +710,19 @@ if (int(vBikeExtra.w + 0.5) == ${Glow.Mirror} && uBikeSceneReady > 0.5) {
   vec3 seen;
 
   if (uBikeMirrorReady > 0.5) {
+    behind -= mirrorEye * (length(vViewPosition) * uRear.x);
     vec4 clip = uBikeMirrorMatrix * vec4(behind, 0.0);
-    seen = textureLod(uBikeMirror, clamp(clip.xy / max(clip.w, 0.05) * 0.5 + 0.5, vec2(0.004), vec2(0.996)), 0.0).rgb;
+    vec2 spot = clip.xy / max(clip.w, 0.05) * 0.5 + 0.5;
+    seen = textureLod(uBikeMirror, clamp(spot, vec2(0.004), vec2(0.996)), 0.0).rgb;
+
+    if (uRear.w > 0.0) {
+      vec2 rim = smoothstep(vec2(0.0), vec2(0.025), spot) * smoothstep(vec2(0.0), vec2(0.025), 1.0 - spot);
+#ifdef HAUNTED
+      seen = mix(uBikeSky * 0.02, seen, rim.x * rim.y);
+#else
+      seen = mix(uBikeSky * 0.55, seen, rim.x * rim.y);
+#endif
+    }
   } else {
     behind -= 2.0 * min(dot(behind, ahead), 0.0) * ahead;
     vec4 clip = projectionMatrix * vec4((viewMatrix * vec4(behind, 0.0)).xyz, 1.0);
@@ -625,7 +730,16 @@ if (int(vBikeExtra.w + 0.5) == ${Glow.Mirror} && uBikeSceneReady > 0.5) {
     seen = textureLod(uBikeScene, spot, 1.6).rgb * 0.5 + textureLod(uBikeScene, spot, 3.0).rgb * 0.5;
   }
 
-  outgoingLight = seen * 0.84 + outgoingLight * mix(0.02, 0.12, min(bikeBead * 4.0, 1.0));
+#ifdef HAUNTED
+  vec2 mirrorDust = vBikePoint.xy * 46.0;
+  seen += vec3(1.0, 0.045, 0.014) * uBikeStop * 0.004 * smoothstep(0.02, -0.036, mirrorPane.y);
+  float mirrorMist = mirrorSide < 0.0 ? uBikeBreath.x : uBikeBreath.y;
+  mirrorMist *= smoothstep(1.15, 0.2, length((mirrorPane + vec2(0.012, 0.008)) / vec2(0.05, 0.034)) + (bikeNoise(mirrorDust) - 0.5) * 0.5);
+  seen = mix(seen, uBikeSky * 0.27 + seen * 0.25, mirrorMist);
+  outgoingLight = seen * uRear.y * (1.0 - 0.9 * mirrorCrack) + uBikeSky * mirrorCrack * 0.3 + outgoingLight * mix(0.02, 0.12, min(bikeBead * 4.0, 1.0));
+#else
+  outgoingLight = seen * uRear.y + outgoingLight * mix(0.02, 0.12, min(bikeBead * 4.0, 1.0));
+#endif
 }
 #endif
 #ifdef BIKE_STATUS
@@ -673,6 +787,7 @@ export const createSurfaceMaterial = (uniforms: BikeUniforms, quality: Quality, 
   if (status) defines.push('BIKE_STATUS');
 
   dress(material, uniforms, defines, status);
+  if (!status) underChase(material);
 
   return material;
 };

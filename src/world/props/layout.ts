@@ -2,6 +2,7 @@ import { Vector3 } from 'three';
 import { ObstacleKind } from '../../core/types';
 import { Random, clamp, hash2 } from '../../core/math';
 import { Biome, type Course, ROAD, createFrame } from '../../road/course';
+import { type EventPart, type Flood, PartName, type RoadEvent, RoadEventKind } from '../../road/events/types';
 import { Fit, type ModelName, TOWNS, traitsOf } from './models';
 import { createSeat, seatOf } from './pose';
 
@@ -25,6 +26,7 @@ export interface Placement {
   strength: number;
   linkS: number;
   linkD: number;
+  lone?: boolean;
 }
 
 interface Plot {
@@ -89,6 +91,43 @@ const HOUSE_DROP = 1.1;
 const STONE_BEHIND = 5.4;
 const LEAN_LIMIT = 0.2;
 const ROUGH_LIMIT = 0.055;
+
+const EVENT_REACH = 40;
+const WARNED = 140;
+const MARKED = 34;
+const MARKER_AWAY = 4.32;
+const LANE_AWAY = 1.6;
+const WHEEL_ROOM = 1.15;
+const POST_ROOM = 0.5;
+const WARNING_AWAY = -5.1;
+const WASHED_AWAY = 4;
+const WASHED: readonly [ahead: number, angle: number][] = [[-2.5, 10], [2, 25], [6.5, 45]];
+
+const NET_HEIGHT = 3.4;
+const SCREENS = new Set<ModelName>([
+  'gabion',
+  'netpost',
+  'drywall0',
+  'drywall1',
+  'drywall2',
+  'drywall3',
+  'drywall4',
+  'fenceplank0',
+  'fenceplank1',
+  'fenceplank2',
+  'fencesheet',
+  'gate',
+  'haystack',
+  'haybale',
+  'logpile',
+  'woodstack',
+  'shed',
+  'cart',
+  'shrine',
+  'trough',
+  'parapet',
+  'culvert',
+]);
 
 const NUDGES: readonly [number, number][] = [
   [0, 0],
@@ -169,6 +208,7 @@ export class LegLayout {
     }
 
     this.yieldToGuards();
+    if (course.trial !== 0) this.yieldToEvents();
     this.placements.sort((a, b) => a.s - b.s);
   }
 
@@ -189,6 +229,257 @@ export class LegLayout {
     }
 
     placements.splice(0, placements.length, ...kept);
+  }
+
+  private yieldToEvents(): void {
+    const { course, leg, placements, cables, nets } = this;
+    const near = course.events.filter((event) => event.to + EVENT_REACH > leg.start && event.from - WARNED < leg.end);
+    if (near.length === 0) return;
+
+    for (const item of placements) {
+      if (item.model.startsWith('pole') && this.encroaches(item)) this.sidestep(item);
+    }
+
+    const kept = placements.filter((item) => !this.encroaches(item) && !this.supplanted(item, near) && !this.screens(item));
+
+    for (const item of kept) {
+      if (Number.isFinite(item.linkS) && this.crosses(item.s, item.d, item.linkS, item.linkD, 0.3)) this.unlink(item);
+    }
+
+    placements.splice(0, placements.length, ...kept);
+
+    for (const cable of cables) {
+      cable.posts = cable.posts.filter(({ s, d }) => !course.reserved(s, d, POST_ROOM));
+    }
+
+    nets.splice(0, nets.length, ...nets.flatMap((net) => this.torn(net)));
+
+    for (const event of near) {
+      this.furnish(event);
+    }
+  }
+
+  private unlink(item: Placement): void {
+    item.linkS = NaN;
+    item.linkD = NaN;
+  }
+
+  private crosses(s: number, d: number, endS: number, endD: number, margin: number): boolean {
+    const steps = Math.max(1, Math.ceil(Math.hypot(endS - s, endD - d) / 0.6));
+
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      if (this.course.reserved(s + (endS - s) * t, d + (endD - d) * t, margin)) return true;
+    }
+
+    return false;
+  }
+
+  private encroaches({ model, s, d, span, endD, turn }: Placement): boolean {
+    if (span > 0) return this.crosses(s, d, s + span, endD, POST_ROOM);
+
+    const { half, center = [0, 0] } = traitsOf(model);
+    if (!half) return this.course.reserved(s, d, POST_ROOM);
+
+    const forward = Math.cos(turn);
+    const aside = Math.sin(turn);
+
+    for (const x of [-1, -0.33, 0.33, 1]) {
+      for (const z of [-1, 0, 1]) {
+        const along = center[0] + x * half[0];
+        const across = center[1] + z * half[1];
+        if (this.course.reserved(s + along * aside - across * forward, d - along * forward - across * aside, POST_ROOM)) return true;
+      }
+    }
+
+    return false;
+  }
+
+  private screens({ model, s, d, span, endD }: Placement): boolean {
+    if (!SCREENS.has(model)) return false;
+
+    const { half, height, solids } = traitsOf(model);
+    const tall = height ?? Math.max(...(solids ?? []).map((solid) => solid.height), 0);
+    const reach = half ? Math.max(half[0], half[1]) : 0.4;
+    const steps = Math.max(1, Math.ceil(span));
+
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      if (this.course.viewGap(s + span * t, d + (endD - d) * t, reach) < tall) return true;
+    }
+
+    return false;
+  }
+
+  private sidestep(pole: Placement): void {
+    for (let away = 2; away <= 24; away += 2) {
+      for (const s of [pole.s - away, pole.s + away]) {
+        if (this.course.reserved(s, pole.d, 1.2) || !this.vacant(s, pole.d)) continue;
+
+        pole.s = s;
+
+        return;
+      }
+    }
+  }
+
+  private supplanted({ model, s, d }: Placement, near: readonly RoadEvent[]): boolean {
+    if (model !== 'delineator' && model !== 'kmstone') return false;
+    if (model === 'delineator' && near.some(({ flood }) => flood && s > flood.from - MARKED && s < flood.to + MARKED)) return true;
+
+    return near.some(({ detour, from, to }) => detour && s > from - MARKED && s < to + MARKED && (model === 'delineator' || d * detour.side > 0));
+  }
+
+  private torn({ from, to, d }: NetLine): NetLine[] {
+    const parts: NetLine[] = [];
+    let start = NaN;
+
+    for (let s = from; s <= to; s += 1) {
+      const open = this.course.reserved(s, d, 0.4) || this.course.viewGap(s, d, 0.3) < NET_HEIGHT;
+      if (!open && Number.isNaN(start)) start = s;
+
+      if (!Number.isNaN(start) && (open || s + 1 > to)) {
+        if (s - start > 3) parts.push({ from: start, to: open ? s - 1 : to, d });
+        start = NaN;
+      }
+    }
+
+    return parts;
+  }
+
+  private within(s: number): boolean {
+    return s >= this.leg.start && s < this.leg.end;
+  }
+
+  private furnish(event: RoadEvent): void {
+    if (event.detour) this.markOut(event);
+    if (event.flood) this.washOut(event.flood);
+    this.forewarn(event);
+
+    for (const part of event.parts) {
+      if (part.prop && this.within(part.s)) this.install(part);
+    }
+  }
+
+  private washOut({ from, to, flow, deepSide }: Flood): void {
+    for (const [ahead, angle] of WASHED) {
+      if (!this.within(from + ahead)) continue;
+
+      this.standing('delineator', from + ahead, deepSide * WASHED_AWAY, { turn: deepSide * 0.12, tiltSide: -flow * Math.tan((angle * Math.PI) / 180), kind: ObstacleKind.Breakable, strength: 1 });
+    }
+
+    for (let s = from - MARKED + 12; s < to + MARKED - 4; s += 24) {
+      this.marker(s, -deepSide);
+    }
+  }
+
+  private forewarn({ kind, from }: RoadEvent): void {
+    const model: ModelName | null = kind === RoadEventKind.Rocks ? 'warnrocks' : kind === RoadEventKind.Flood ? 'warnslip' : null;
+    if (!model) return;
+
+    for (const away of [96, 90, 102, 84, 108]) {
+      const s = from - away;
+      if (!this.within(s) || !this.free(s, -1) || !this.vacant(s, WARNING_AWAY) || this.course.reserved(s, WARNING_AWAY, 1)) continue;
+
+      this.sign(model, s, WARNING_AWAY, s - 40);
+
+      return;
+    }
+  }
+
+  private markOut({ detour, from, to }: RoadEvent): void {
+    if (!detour) return;
+
+    const { side } = detour;
+
+    for (let s = from - MARKED + 4; s < to + MARKED - 4; s += 15) {
+      this.marker(s, -side);
+    }
+
+    const crossed = (s: number): boolean => {
+      if (s <= from || s >= to) return false;
+
+      const wheels = detour.centerAt(s) * side - Math.max(0, side) * LANE_AWAY;
+
+      return wheels > MARKER_AWAY - LANE_AWAY - WHEEL_ROOM && wheels < MARKER_AWAY + WHEEL_ROOM;
+    };
+    let last = from - MARKED - 20;
+
+    for (let s = last + 24; s < to + MARKED - 4; s += 1) {
+      if (s - last < 24) continue;
+
+      const earlier = [0, 2, 4, 6, 8, 10].map((back) => s - back).find((at) => !crossed(at));
+      if (earlier === undefined) continue;
+
+      this.marker(earlier, side);
+      last = earlier;
+    }
+  }
+
+  private marker(s: number, side: number): void {
+    if (this.within(s) && this.free(s, side)) this.standing('delineator', s, side * MARKER_AWAY, { turn: side * 0.12, kind: ObstacleKind.Breakable, strength: 1 });
+  }
+
+  private install(part: EventPart): void {
+    const { s, d, turn, endS, endD } = part;
+    const outward = d >= 0 ? FACING : -FACING;
+
+    switch (part.name) {
+      case PartName.Post:
+        this.standing('delineator', s, d, { turn, kind: ObstacleKind.Breakable, strength: 1 });
+        break;
+      case PartName.Gate:
+        this.stretch('gate', s, d, endS, endD, { kind: ObstacleKind.Solid });
+        break;
+      case PartName.Block:
+        this.stretch('barrier', s, d, endS, endD, { kind: ObstacleKind.Rail });
+        break;
+      case PartName.Wall:
+        this.stretch('fencesheet', s, d, endS, endD, { kind: ObstacleKind.Breakable, strength: 4.5, shade: 0.86 });
+        break;
+      case PartName.Wreck:
+        this.put('sedan', s, d, FACING, { turn, kind: ObstacleKind.Solid, paint: CAR_PAINTS[1], code: 390 }, true);
+        break;
+      case PartName.Lamp:
+        this.standing('polelamp', s, d, { turn, kind: ObstacleKind.Solid });
+        this.placements[this.placements.length - 1].lone = true;
+        break;
+      case PartName.Hall:
+        this.put('shelter', s, d, outward, { kind: ObstacleKind.Solid }, false, true);
+        break;
+      case PartName.Store:
+        this.put('shed', s, d, outward, { turn, kind: ObstacleKind.Solid, shade: 0.84 }, true);
+        break;
+      case PartName.Board:
+        this.standing('restsignarrow', s, d, { turn, kind: ObstacleKind.Breakable, strength: 3 });
+        break;
+      default:
+        break;
+    }
+  }
+
+  private stretch(model: ModelName, s: number, d: number, endS: number, endD: number, options: Options): void {
+    this.placements.push({
+      model,
+      s,
+      d,
+      turn: 0,
+      span: Math.max(0.02, endS - s),
+      endD,
+      reverse: d < 0,
+      aim: NaN,
+      lift: 0,
+      tiltForward: 0,
+      tiltSide: 0,
+      shade: options.shade ?? 1,
+      paint: null,
+      code: 0,
+      level: false,
+      kind: options.kind ?? null,
+      strength: options.strength ?? 0,
+      linkS: NaN,
+      linkD: NaN,
+    });
   }
 
   private pick<T>(list: readonly T[]): T {
@@ -1133,13 +1424,13 @@ export class LegLayout {
 }
 
 const AUTHORED_END = 3760;
-const cache = new WeakMap<Course, { seed: number; legs: Map<number, LegLayout> }>();
+const cache = new WeakMap<Course, { seed: number; trial: number; legs: Map<number, LegLayout> }>();
 
 export const legLayout = (course: Course, s: number): LegLayout => {
   let held = cache.get(course);
 
-  if (!held || held.seed !== course.seed) {
-    held = { seed: course.seed, legs: new Map() };
+  if (!held || held.seed !== course.seed || held.trial !== course.trial) {
+    held = { seed: course.seed, trial: course.trial, legs: new Map() };
     cache.set(course, held);
   }
 

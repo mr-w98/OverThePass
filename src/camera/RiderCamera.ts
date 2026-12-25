@@ -3,6 +3,8 @@ import { type ControlInput, RagdollJoint, RideMode, type RideState, type RiderPo
 import { clamp, damp, lerp, saturate, smoothstep, wrapAngle } from '../core/math';
 import { RIDER } from '../bike/dimensions';
 import type { BikeHull } from '../bike/bikeHull';
+import { felt } from '../chase/feel/felt';
+import { ROAD } from '../road/course';
 import type { Route } from '../road/route';
 import { CrashEye, type Wreck } from './CrashEye';
 import { LENS, cornerReach } from './lens';
@@ -18,6 +20,14 @@ const WHIRL_LIMIT = 6;
 const SETTLE_WHIRL = 1.9;
 const CLOSER_LOOK = 0.45;
 const REST_ROLL = 0.42;
+const LANE = -ROAD.laneWidth / 2;
+const CROUCH_DROP = 0.082;
+const CROUCH_REACH = 0.09;
+const CROUCH_LIFT = 1.5 * DEGREE;
+const SURGE_VIEW = 9;
+const DRAG_LIFT = 0.02;
+const DRAG_ROLL = 0.028;
+const DRAG_DROP = 0.045;
 
 class Spring {
   value = 0;
@@ -102,6 +112,7 @@ export class RiderCamera implements Shiftable {
   private lookIdle = 0;
 
   private readonly offset = new Vector3();
+  private readonly jolted = new Vector3();
   private readonly turn = new Quaternion();
   private readonly euler = new Euler(0, 0, 0, 'YXZ');
 
@@ -179,7 +190,10 @@ export class RiderCamera implements Shiftable {
     const moving = smoothstep(2.5, 8, state.speed);
     const ownPath = state.yawRate * 0.8;
 
-    const along = this.course.open ? 0 : smoothstep(5.2, 3.7, Math.abs(state.d)) * smoothstep(0.62, 0.25, Math.abs(state.headingError));
+    const lane = this.course.laneAt?.(state.s, state.d) ?? LANE;
+    const aside = lane === LANE ? state.d : state.d - lane;
+    const askew = lane === LANE ? state.headingError : wrapAngle(state.yaw - this.course.yawAhead(state, 0));
+    const along = this.course.open ? 0 : smoothstep(5.2, 3.7, Math.abs(aside)) * smoothstep(0.62, 0.25, Math.abs(askew));
     const lead = 0.95;
     const reach = state.speed * lead + 1.5;
     const roadAhead = wrapAngle(this.course.yawAhead(state, reach) - state.yaw);
@@ -329,8 +343,8 @@ export class RiderCamera implements Shiftable {
 
     const lean = lerp(state.lean, this.headLean, 0.72 * strength) * 0.9;
     const glance = smoothstep(4, 0.4, state.speed);
-    const eyeZ = RIDER.eye.z - this.surge.value * strength - this.tuck * 0.05;
-    const eyeY = RIDER.eye.y + this.lift.value * strength - this.tuck * 0.035 - Math.max(0, this.surge.value) * 0.22 * strength;
+    const eyeZ = RIDER.eye.z - this.surge.value * strength - this.tuck * 0.05 - felt.crouch * CROUCH_REACH;
+    const eyeY = RIDER.eye.y + this.lift.value * strength - this.tuck * 0.035 - Math.max(0, this.surge.value) * 0.22 * strength - felt.crouch * CROUCH_DROP - felt.squat * DRAG_DROP + felt.heave * 0.0035 * strength;
 
     this.offset.set((this.sway.value + this.balance.value) * strength + Math.sin(this.gaze) * -0.03, eyeY, eyeZ);
     this.euler.set(state.pitch - this.headRise * strength, state.yaw, lean);
@@ -340,6 +354,7 @@ export class RiderCamera implements Shiftable {
     const shake = this.rattle * strength;
     this.offset.x += (Math.sin(this.clock * 47) * 0.6 + Math.sin(this.clock * 71 + 1.3) * 0.4) * shake * 0.012;
     this.offset.y += (Math.sin(this.clock * 59 + 0.7) * 0.6 + Math.sin(this.clock * 83) * 0.4) * shake * 0.01;
+    this.offset.add(this.jolted.copy(felt.shift).applyQuaternion(this.turn));
 
     camera.position.set(state.position.x + this.offset.x, lerp(state.position.y, this.groundY, 0.6) + this.offset.y, state.position.z + this.offset.z);
 
@@ -351,9 +366,13 @@ export class RiderCamera implements Shiftable {
     else if (dt > 0) this.pitch = damp(this.pitch, pitchTarget, 3.6, dt);
 
     const gazeRoll = Math.sin(this.gaze) * Math.sin(state.pitch) * 0.5;
-    this.euler.set(this.pitch - this.nod.value * strength + this.headPitch, state.yaw + this.gaze + this.headYaw, this.roll + gazeRoll + Math.sin(this.clock * 38) * shake * 0.006);
+    this.euler.set(
+      this.pitch - this.nod.value * strength + this.headPitch + felt.turn.x + felt.hum.x + felt.crouch * CROUCH_LIFT + felt.squat * DRAG_LIFT * strength,
+      state.yaw + this.gaze + this.headYaw + felt.turn.y + felt.hum.y + felt.glance,
+      this.roll + gazeRoll + Math.sin(this.clock * 38) * shake * 0.006 + felt.turn.z + felt.hum.z + felt.climber * felt.squat * DRAG_ROLL * strength,
+    );
     camera.quaternion.setFromEuler(this.euler);
-    camera.fov = this.fieldOfView + this.rush * 3.5 * strength;
+    camera.fov = this.fieldOfView + this.rush * 3.5 * strength + felt.surge * SURGE_VIEW;
 
     this.updatePose(state, input);
   }

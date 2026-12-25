@@ -3,6 +3,7 @@ import { Random, saturate } from '../core/math';
 import type { RideState, WeatherState } from '../core/types';
 import { createFrame } from '../road/course';
 import type { Route } from '../road/route';
+import { underChase } from '../render/atmosphere';
 import { FX_FUNCTIONS, FX_PARS, FX_SOFT, type FxUniforms } from './fxShared';
 
 const CAPACITY = 64;
@@ -17,6 +18,10 @@ out vec2 vSprite;
 out vec2 vLocal;
 out vec4 vColor;
 out vec3 vPoint;
+uniform float uGloom;
+#ifdef HAUNTED
+uniform vec4 uBolt;
+#endif
 ${FX_PARS}
 ${FX_FUNCTIONS}
 
@@ -44,7 +49,10 @@ void main() {
   vec2 tile = vec2(step(0.5, fract(seed * 7.13)), step(0.5, fract(seed * 3.71)));
   vSprite = (tile + position.xy * vec2(fract(seed * 11.0) > 0.5 ? 0.48 : -0.48, 0.48) + 0.5) * 0.5;
   vPoint = p;
-  vColor = vec4(stormHaze(middle / range) * 1.03, aForm.z * near * (0.65 + 0.35 * breathe));
+  vColor = vec4(stormHaze(middle / range) * 1.03 + headlightAt(p) * (0.42 * uGloom), aForm.z * near * (0.65 + 0.35 * breathe));
+#ifdef HAUNTED
+  vColor.rgb += vec3(0.79, 0.9, 1.1) * (uBolt.w * 0.02 / (1.0 + range * range * 0.0011));
+#endif
 }
 `;
 
@@ -108,6 +116,7 @@ export class GroundMist {
       forceSinglePass: true,
       blending: NormalBlending,
     });
+    underChase(material);
     this.mesh = new Mesh(this.geometry, material);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 32;
@@ -121,7 +130,7 @@ export class GroundMist {
   }
 
   update(state: RideState, weather: WeatherState, wind: Vector3, dt: number): void {
-    const strength = saturate(weather.film * 0.55 + weather.storm * 0.5 - 0.24 + weather.gustLead * 0.22) * (1 - weather.shelter * 0.6) * (1 - weather.canopy * 0.35) * (1 - weather.clearing * 0.55);
+    const strength = saturate(weather.film * 0.55 + weather.storm * 0.5 - 0.24 + weather.gustLead * 0.22) * (1 - weather.shelter * 0.6) * (1 - weather.canopy * 0.35 * (1 - weather.gloom)) * (1 - weather.clearing * 0.55) * (1 + 0.55 * weather.gloom);
     this.mesh.visible = strength > 0.02 && this.count > 0;
 
     if (!this.mesh.visible) return;

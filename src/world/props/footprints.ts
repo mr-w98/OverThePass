@@ -10,6 +10,7 @@ export interface PropFootprint {
 }
 
 const REACH = 14;
+const REAL_SHELTER = -8.95;
 
 export const propFootprints = (course: Course, from: number, to: number): PropFootprint[] => {
   const footprints: PropFootprint[] = [];
@@ -29,7 +30,7 @@ export const propFootprints = (course: Course, from: number, to: number): PropFo
 
       if (placement.model === 'shelter' || placement.model === 'shelterb') {
         for (const offset of [-10.5, -6.3, -2.1, 2.1, 6.3, 10.5]) {
-          add(s + offset, -12, 5);
+          add(s + offset, d === REAL_SHELTER ? -12 : d + Math.sign(d) * 3.05, 5);
         }
 
         continue;

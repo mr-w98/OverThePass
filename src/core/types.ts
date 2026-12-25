@@ -91,6 +91,8 @@ export interface DamageState {
   gauge: number;
   leverLeft: number;
   leverRight: number;
+  mirrorLeft: number;
+  mirrorRight: number;
   indicatorLeft: number;
   indicatorRight: number;
   headlight: number;
@@ -170,6 +172,8 @@ export interface WeatherState {
   shelter: number;
   clearing: number;
   dusk: number;
+  gloom: number;
+  flash: number;
 }
 
 export interface RiderPose {
@@ -205,6 +209,11 @@ export interface ObstacleBox {
   turn: number;
 }
 
+export interface ObstacleMotion {
+  s: number;
+  d: number;
+}
+
 export interface Obstacle {
   s: number;
   d: number;
@@ -216,4 +225,5 @@ export interface Obstacle {
   strength?: number;
   box?: ObstacleBox;
   height?: number;
+  motion?: ObstacleMotion;
 }

@@ -90,6 +90,9 @@ Ground groundLayer(float layer, vec2 place, float scale, float swap) {
 }
 
 void main() {
+#ifdef CHASE
+  gPlace = vPlace;
+#endif
   vec3 toEye = cameraPosition - vPlace;
   float range = length(toEye);
   vec3 view = toEye / range;
@@ -229,6 +232,9 @@ void main() {
   mirrored.y = abs(mirrored.y) + 0.02;
   float fresnel = 0.022 + mix(0.32, 0.7, max(pool, fade * 0.6)) * pow(1.0 - facing, 5.0);
   result += stormSky(normalize(mirrored)) * fresnel * gloss * gloss * mix(occlusion, 1.0, pool * 0.6) * (1.0 - 0.6 * forest);
+#ifdef CHASE
+  if (range < 70.0) result += lampShine(lit, view, gloss, vPlace) * 0.3 * occlusion;
+#endif
 
   outColor = vec4(applyStorm(result, vPlace), 1.0);
 }
@@ -238,6 +244,9 @@ const FAR = /* glsl */ `
 ${HEAD}
 
 void main() {
+#ifdef CHASE
+  gPlace = vPlace;
+#endif
   vec3 normal = normalize(vNormal);
   vec2 place = vPlace.xz;
   vec4 wide = textureLod(uNoise, place * ${grid(0.0215)}, 0.0);
@@ -292,6 +301,9 @@ ${ATMOSPHERE_FUNCTIONS}
 ${LAND_LIGHT}
 
 void main() {
+#ifdef CHASE
+  gPlace = vPlace;
+#endif
   vec3 view = normalize(cameraPosition - vPlace);
   float along = vFlow.y;
   float across = vFlow.x;

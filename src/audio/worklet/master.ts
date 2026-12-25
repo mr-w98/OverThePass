@@ -19,6 +19,12 @@ export class Hearing {
     this.delay = 0.14;
   }
 
+  settle(): void {
+    this.daze = 0;
+    this.pending = 0;
+    this.ring = 0;
+  }
+
   render(left: Float32Array, right: Float32Array, frames: number): void {
     const seconds = frames / RATE;
     const air = 0.4;

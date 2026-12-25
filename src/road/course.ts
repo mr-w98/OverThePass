@@ -1,7 +1,11 @@
 import { Vector3 } from 'three';
-import { clamp, fbm2, lerp, noise2, saturate, smoothstep, wrapAngle } from '../core/math';
+import { clamp, fbm2, lerp, saturate, smoothstep, wrapAngle } from '../core/math';
 import type { RideState } from '../core/types';
 import { type Bay, BIOMES, type Biome, CoursePlan, type CurveInfo, type KnotTrack } from './coursePlan';
+import { EventPlan } from './events/EventPlan';
+import type { DetourPath } from './events/DetourPath';
+import type { RoadEvent } from './events/types';
+import { bankOf, landHeight, pavementHeight, sideHeight } from './profile';
 import type { Route } from './route';
 
 export { Biome, type Bay, type CurveInfo } from './coursePlan';
@@ -40,6 +44,10 @@ export const ROAD = {
 
 export const REBASE_STEP = 1024;
 
+const NO_EVENTS: readonly RoadEvent[] = [];
+const LANE = -ROAD.laneWidth / 2;
+const EVENT_MARGIN = 30;
+const NARROW_ISLAND = 7;
 const FINE = 8;
 const CAPACITY = 8192;
 const MASK = CAPACITY - 1;
@@ -56,8 +64,10 @@ export class Course implements Route {
   readonly open = false;
   readonly origin = { x: 0, z: 0 };
   seed: number;
+  trial = 0;
 
   private plan: CoursePlan;
+  private happenings: EventPlan | null = null;
   private readonly px = new Float64Array(CAPACITY);
   private readonly py = new Float64Array(CAPACITY);
   private readonly pz = new Float64Array(CAPACITY);
@@ -75,16 +85,23 @@ export class Course implements Route {
   private readonly frame = createFrame();
   private readonly probe = createFrame();
   private readonly point: CoursePoint = { s: 0, d: 0 };
+  private quietFrom = Infinity;
+  private quietTo = -Infinity;
+  private near: RoadEvent | null = null;
 
-  constructor(seed = 1) {
+  constructor(seed = 1, trial = 0) {
     this.seed = seed;
+    this.trial = trial;
     this.plan = new CoursePlan(seed);
+    this.happenings = trial === 0 ? null : new EventPlan(trial);
     this.extend(1400);
   }
 
-  reset(seed = this.seed): void {
+  reset(seed = this.seed, trial = this.trial): void {
     this.seed = seed;
+    this.trial = trial;
     this.plan = new CoursePlan(seed);
+    this.happenings = trial === 0 ? null : new EventPlan(trial);
     this.first = 0;
     this.next = 0;
     this.penX = 0;
@@ -93,6 +110,9 @@ export class Course implements Route {
     this.penYaw = 0;
     this.origin.x = 0;
     this.origin.z = 0;
+    this.quietFrom = Infinity;
+    this.quietTo = -Infinity;
+    this.near = null;
     this.tiles.clear();
     this.extend(1400);
   }
@@ -107,6 +127,72 @@ export class Course implements Route {
 
   get bays(): readonly Bay[] {
     return this.plan.bays;
+  }
+
+  get events(): readonly RoadEvent[] {
+    return this.happenings?.events ?? NO_EVENTS;
+  }
+
+  eventAt(s: number): RoadEvent | null {
+    if (!this.happenings) return null;
+    if (s >= this.quietFrom && s <= this.quietTo) return this.near;
+
+    this.quietFrom = -Infinity;
+    this.quietTo = Infinity;
+    this.near = null;
+
+    for (const event of this.happenings.events) {
+      const from = event.from - EVENT_MARGIN;
+      const to = event.to + EVENT_MARGIN;
+
+      if (s >= from && s <= to) {
+        this.near = event;
+        this.quietFrom = Math.max(this.quietFrom, from);
+        this.quietTo = Math.min(this.quietTo, to);
+      } else if (to < s) {
+        this.quietFrom = Math.max(this.quietFrom, to);
+      } else {
+        this.quietTo = Math.min(this.quietTo, from);
+      }
+    }
+
+    return this.near;
+  }
+
+  viewGap(s: number, d: number, reach: number): number {
+    let gap = Infinity;
+
+    for (const { views } of this.events) {
+      for (const view of views) {
+        if (s > view.from && s < view.to) gap = Math.min(gap, view.gapAt(s, d, reach));
+      }
+    }
+
+    return gap;
+  }
+
+  detourAt(s: number): DetourPath | null {
+    const detour = this.eventAt(s)?.detour as DetourPath | null | undefined;
+
+    return detour?.holds(s) ? detour : null;
+  }
+
+  reserved(s: number, d: number, margin = 0): boolean {
+    const event = this.eventAt(s);
+    if (!event) return false;
+
+    for (const zone of event.zones) {
+      if (s > zone.from - margin && s < zone.to + margin && d > zone.low - margin && d < zone.high + margin) return true;
+    }
+
+    const detour = this.detourAt(s);
+    if (!detour || detour.openAt(s) <= 0) return false;
+
+    const a = d * detour.side;
+    const inner = detour.innerAt(s);
+    const low = inner - ROAD.halfPaved < NARROW_ISLAND ? ROAD.halfPaved : inner;
+
+    return a > low - margin && a < detour.outerAt(s) + margin;
   }
 
   get windowStart(): number {
@@ -125,6 +211,13 @@ export class Course implements Route {
   private extend(to: number): void {
     const last = Math.ceil(to) + 4;
     this.plan.extend(last + 400);
+
+    if (this.happenings) {
+      this.happenings.extend(this.plan, last);
+      this.quietFrom = Infinity;
+      this.quietTo = -Infinity;
+    }
+
     const { kappa, grade } = this.plan;
     const h = 1 / FINE;
 
@@ -156,6 +249,7 @@ export class Course implements Route {
     if (oldest > this.first) {
       this.first = oldest;
       this.plan.drop(this.first - 60);
+      this.happenings?.drop(this.first);
       this.pruneTiles();
     }
   }
@@ -206,7 +300,7 @@ export class Course implements Route {
     out.yaw = lerp(yaw0, yaw1, t);
     out.kappa = lerp(this.curvature[i], this.curvature[j], t);
     out.grade = lerp(this.slope[i], this.slope[j], t);
-    out.bank = clamp(out.kappa * 3.4, -0.066, 0.066);
+    out.bank = bankOf(out.kappa);
 
     return out;
   }
@@ -303,24 +397,12 @@ export class Course implements Route {
   }
 
   offRoad(s: number, d: number): number {
-    return smoothstep(0, 1.1, Math.abs(d) - (d >= 0 ? this.pavedLeft() : this.pavedRight(s)));
-  }
+    const stray = smoothstep(0, 1.1, Math.abs(d) - (d >= 0 ? this.pavedLeft() : this.pavedRight(s)));
+    if (stray === 0) return stray;
 
-  private pavementOffset(frame: CourseFrame, d: number): number {
-    const curved = saturate(Math.abs(frame.bank) / 0.03);
-    const crown = -0.018 * (Math.sqrt(d * d + 0.09) - 0.3);
+    const detour = this.detourAt(s);
 
-    return crown * (1 - curved) - frame.bank * d;
-  }
-
-  private sideProfile(slope: number, rise: number, reach: number): number {
-    const magnitude = Math.max(0.5, Math.abs(rise));
-    const eased = (reach * reach) / (reach + 2.5);
-    const height = Math.sign(rise) * magnitude * (1 - Math.exp((-Math.abs(slope) * eased) / magnitude));
-    const drop = saturate(-rise / 24);
-    const berm = drop * 0.75 * smoothstep(0, 2.6, reach) * (1 - smoothstep(3.4, 9, reach));
-
-    return height + berm;
+    return detour ? stray * (1 - smoothstep(0.2, 0.9, detour.coverAt(s, d))) : stray;
   }
 
   sideSlope(s: number, side: number): number {
@@ -332,28 +414,25 @@ export class Course implements Route {
   }
 
   crossHeight(s: number, d: number, frame: CourseFrame = this.frameAt(s, this.frame)): number {
+    const natural = this.naturalHeight(s, d, frame);
+    const detour = this.detourAt(s);
+
+    return detour ? this.carved(detour, s, d, natural, frame) : natural;
+  }
+
+  private carved(detour: DetourPath, s: number, d: number, natural: number, frame: CourseFrame): number {
+    const edge = ROAD.halfPaved * detour.side;
+
+    return detour.carve(s, d, natural, frame.y, frame.y + pavementHeight(frame.bank, edge));
+  }
+
+  private naturalHeight(s: number, d: number, frame: CourseFrame): number {
     const side = d >= 0 ? 1 : -1;
-    const a = Math.abs(d);
     const paved = side > 0 ? ROAD.halfPaved : this.pavedRight(s);
-    const inner = this.pavementOffset(frame, Math.min(a, paved) * side);
 
-    if (a <= paved) return frame.y + inner;
+    if (Math.abs(d) <= paved) return frame.y + pavementHeight(frame.bank, Math.min(Math.abs(d), paved) * side);
 
-    const bay = paved - ROAD.halfPaved;
-    const shoulderEnd = ROAD.shoulderEnd + bay;
-    const ditchEnd = ROAD.ditchEnd + bay;
-    const shoulder = -0.018 - 0.05 * (Math.min(a, shoulderEnd) - paved);
-
-    if (a <= shoulderEnd) return frame.y + inner + shoulder * smoothstep(0, 0.12, a - paved);
-
-    const across = saturate((a - shoulderEnd) / (ditchEnd - shoulderEnd));
-    const depth = 0.3 * saturate(1 - bay) * (0.65 + 0.35 * noise2(s * 0.05, side * 9, 71));
-    const ditch = -depth * Math.sin(Math.PI * across) ** 2;
-    const reach = Math.max(0, a - ditchEnd);
-    const verge = across * 0.12 + ditch;
-    const rough = (fbm2(s * 0.13, d * 0.17, 3, 41) - 0.5) * 0.7 * smoothstep(0.4, 7, reach);
-
-    return frame.y + inner + shoulder + verge + rough + this.sideProfile(this.sideSlope(s, side), this.sideRise(s, side), reach);
+    return landHeight(frame.y, frame.bank, s, d, paved, this.plan, side);
   }
 
   private buildTile(tx: number, tz: number): Float32Array {
@@ -414,7 +493,7 @@ export class Course implements Route {
 
           const w = 1 / (distance * distance + 400);
           const reach = Math.max(0, Math.sqrt(distance) - ROAD.ditchEnd);
-          sum += (this.py[i] + this.sideProfile(side > 0 ? sl[k] : sr[k], side > 0 ? rl[k] : rr[k], reach)) * w;
+          sum += (this.py[i] + sideHeight(side > 0 ? sl[k] : sr[k], side > 0 ? rl[k] : rr[k], reach)) * w;
           weight += w;
         }
 
@@ -491,11 +570,12 @@ export class Course implements Route {
 
     if (a >= 30) return this.gridHeight(x, z);
 
-    const cross = this.crossHeight(point.s, point.d);
+    const frame = this.frameAt(point.s, this.frame);
+    const cross = this.naturalHeight(point.s, point.d, frame);
+    const natural = a <= 13 ? cross : lerp(cross, this.gridHeight(x, z), smoothstep(13, 30, a));
+    const detour = this.detourAt(point.s);
 
-    if (a <= 13) return cross;
-
-    return lerp(cross, this.gridHeight(x, z), smoothstep(13, 30, a));
+    return detour ? this.carved(detour, point.s, point.d, natural, frame) : natural;
   }
 
   toWorld(s: number, d: number, out: Vector3 = new Vector3()): Vector3 {
@@ -508,15 +588,38 @@ export class Course implements Route {
   }
 
   yawAhead(state: RideState, reach: number): number {
-    return this.frameAt(state.s + reach, this.frame).yaw;
+    const { yaw } = this.frameAt(state.s + reach, this.frame);
+
+    return yaw + this.aside(state.s, state.d, state.s + reach);
+  }
+
+  private aside(s: number, d: number, at: number): number {
+    const detour = this.detourAt(s);
+    if (!detour || !detour.holds(at)) return 0;
+
+    return detour.share(s, d) * detour.aimAt(at);
   }
 
   gradeAhead(state: RideState, reach: number): number {
     return this.frameAt(state.s + reach, this.frame).grade * Math.cos(state.headingError);
   }
 
-  headingError(yaw: number, s: number): number {
-    return wrapAngle(yaw - this.frameAt(s, this.frame).yaw);
+  headingError(yaw: number, s: number, d = 0): number {
+    return wrapAngle(yaw - this.frameAt(s, this.frame).yaw - this.aside(s, d, s));
+  }
+
+  bendAt(s: number, d: number, at: number): number {
+    const { kappa } = this.frameAt(at, this.frame);
+    const detour = this.detourAt(s);
+    if (!detour || !detour.holds(at)) return kappa;
+
+    return lerp(kappa, detour.bendAt(at), detour.share(s, d));
+  }
+
+  laneAt(s: number, d: number): number {
+    const detour = this.detourAt(s);
+
+    return detour ? lerp(LANE, detour.centerAt(s), detour.share(s, d)) : LANE;
   }
 
   biomeAt(s: number, out: Float32Array = new Float32Array(BIOMES)): Float32Array {

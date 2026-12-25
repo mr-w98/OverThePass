@@ -1,6 +1,9 @@
 import { Object3D } from 'three';
 import { RideAudio } from '../audio/RideAudio';
 import { RiderCamera } from '../camera/RiderCamera';
+import { Chase, type SeizedScene } from '../chase/Chase';
+import { Roadside } from '../chase/hunt/world';
+import { readChaseBest, saveChaseBest } from '../chase/record';
 import { damp, lerp, smoothstep } from '../core/math';
 import { type GameSettings, SettingsStore } from '../core/settings';
 import { type ControlInput, MapId, RideMode, type RideState } from '../core/types';
@@ -46,7 +49,22 @@ const readBest = (): number => {
   }
 };
 
-const mapOf = (goal: RideGoal): MapId => (goal === 'roam' ? MapId.Ridge : MapId.Storm);
+enum Place {
+  Storm = 0,
+  Ridge = 1,
+  Chase = 2,
+}
+
+const PLACES: Record<RideGoal, Place> = {
+  goal: Place.Storm,
+  endless: Place.Storm,
+  roam: Place.Ridge,
+  chase: Place.Chase,
+};
+
+const FIRST_CALM = 1.6;
+const BRIEFING_TIME = 5.4;
+const TEASE = 0.7;
 
 export class Game {
   private readonly store = new SettingsStore(suggestPreset());
@@ -62,6 +80,7 @@ export class Game {
   private readonly rider: RiderCamera;
   private readonly effects: WeatherEffects;
   private readonly ui: Interface;
+  private readonly chase: Chase;
 
   private stage: Stage;
   private kit!: Promise<WorldKit>;
@@ -78,7 +97,12 @@ export class Game {
   private lost = false;
   private away = false;
   private preparing = 0;
-  private wanted = MapId.Storm;
+  private here = Place.Storm;
+  private wanted = Place.Storm;
+  private teased = false;
+  private chaseBest = readChaseBest();
+  private briefed = false;
+  private calm = 0;
   private traveling = false;
   private fetching = false;
   private previewTimer = 0;
@@ -108,8 +132,8 @@ export class Game {
       start: (goal) => {
         this.request(goal);
       },
-      preview: (map) => {
-        this.preview(map);
+      preview: (goal) => {
+        this.preview(goal);
       },
       look: (dx, dy) => {
         this.rider.turnHead(dx, dy);
@@ -147,7 +171,19 @@ export class Game {
       leaveInspect: () => {
         this.leaveInspect();
       },
+      skipEnding: () => {
+        this.chase.skip();
+      },
     });
+    this.chase = new Chase(this.storm, this.territory, this.pipeline, this.audio, new Roadside(this.storm, this.ride), {
+      captured: () => {
+        this.capture();
+      },
+      advise: (text) => {
+        this.ui.notice(text);
+      },
+    });
+    this.ui.setChaseBest(this.chaseBest);
     this.audio.setCourse(this.territory);
     this.ui.setBest(this.best);
     this.store.subscribe((next, previous) => {
@@ -165,7 +201,7 @@ export class Game {
     const comeBack = (): void => {
       this.away = document.hidden;
       this.clock.reset(performance.now());
-      if (!this.away && (this.ui.screen === 'arrived' || this.ui.screen === 'crashed')) this.audio.resume();
+      if (!this.away && ['arrived', 'crashed', 'ending', 'caught'].includes(this.ui.screen)) this.audio.resume();
     };
 
     addEventListener('resize', () => {
@@ -201,6 +237,10 @@ export class Game {
       } else if (screen === 'paused') {
         this.resume();
       }
+    }
+
+    if (screen === 'ending' || screen === 'caught') {
+      if (action !== 'mute' && action !== 'fps') return;
     }
 
     if (action === 'recover') {
@@ -290,6 +330,7 @@ export class Game {
     this.pipeline.dress(stage.look);
     this.vehicle.dress(stage.id);
     this.ui.setMap(stage.id);
+    if (this.here === Place.Chase) this.ui.setAim('chase');
     this.resize();
 
     for (const texture of stage.textures) {
@@ -297,14 +338,23 @@ export class Game {
     }
   }
 
-  private preview(map: MapId): void {
+  private preview(goal: RideGoal): void {
     if (this.queued) return;
 
-    this.wanted = map;
+    this.tease(goal === 'chase');
+    this.wanted = PLACES[goal] === Place.Chase ? Place.Storm : PLACES[goal];
     window.clearTimeout(this.previewTimer);
     this.previewTimer = window.setTimeout(() => {
       this.depart();
     }, PREVIEW_DELAY);
+  }
+
+  private tease(teased: boolean): void {
+    if (this.teased === teased) return;
+
+    this.teased = teased;
+    this.storm.tease(teased ? TEASE : 0);
+    this.ui.setAim(teased ? 'chase' : null);
   }
 
   private request(goal: RideGoal): void {
@@ -313,9 +363,10 @@ export class Game {
     this.audio.start().catch(() => {
       this.ui.announce('소리를 켤 수 없어 무음으로 달립니다');
     });
-    this.wanted = mapOf(goal);
+    this.wanted = PLACES[goal];
+    this.tease(goal === 'chase');
 
-    if (this.stage.id === this.wanted && (!this.traveling || this.fetching)) {
+    if (this.here === this.wanted && (!this.traveling || this.fetching)) {
       if (this.fetching) this.returnStream();
       this.queue(null);
       this.begin(goal);
@@ -335,16 +386,22 @@ export class Game {
 
   private depart(): void {
     window.clearTimeout(this.previewTimer);
-    if (this.traveling || this.onDark || this.stage.id === this.wanted || this.ui.backdrop !== 'title') return;
+    if (this.traveling || this.onDark || this.here === this.wanted || this.ui.backdrop !== 'title') return;
 
     this.traveling = true;
 
     this.travel()
       .catch((error: unknown) => {
         console.error(error);
+        if (this.wanted === Place.Chase && this.here !== Place.Chase) {
+          this.giveUpChase();
+
+          return;
+        }
+
         this.lost = true;
         this.audio.pause();
-        this.ui.fail('길을 불러오지 못했습니다', '네트워크 연결이 끊어졌다면 다시 연결한 뒤 불러오세요.');
+        this.ui.fail('길을 불러오지 못했습니다', '네트워크 연결이 끊어졌다면 연결한 뒤 다시 불러오세요.');
       })
       .finally(() => {
         this.traveling = false;
@@ -353,15 +410,23 @@ export class Game {
   }
 
   private async travel(): Promise<void> {
-    if (this.wanted === MapId.Ridge && !this.ridge.loaded) await this.fetch();
-    if (this.stage.id === this.wanted || this.ui.backdrop !== 'title') return;
-    if (this.wanted === MapId.Ridge && !this.ridge.loaded) return;
+    if (this.wanted === Place.Ridge && !this.ridge.loaded) await this.fetch();
+    if (this.wanted === Place.Chase) await this.chase.prepare(this.store.current.graphics.cockpitDetail);
+    if (this.here === this.wanted || this.ui.backdrop !== 'title') return;
+    if (this.wanted === Place.Ridge && !this.ridge.loaded) return;
 
     await new Promise<void>((resolve) => {
       this.darken(resolve);
     });
 
-    if (this.stage.id !== this.wanted) await this.swap(this.wanted === MapId.Ridge ? this.ridge : this.storm);
+    if (this.here !== this.wanted) await this.swap(this.wanted);
+  }
+
+  private giveUpChase(): void {
+    this.wanted = this.here;
+    this.queue(null);
+    this.tease(false);
+    if (this.ui.backdrop === 'title') this.ui.show('unready');
   }
 
   private async fetch(): Promise<void> {
@@ -382,26 +447,43 @@ export class Game {
     this.stream.reseed(this.storm.route.seed, MapId.Storm);
   }
 
-  private async swap(next: Stage): Promise<void> {
+  private async swap(place: Place): Promise<void> {
     const old = this.stage;
+    const next = place === Place.Ridge ? this.ridge : this.storm;
     this.preparing++;
 
     try {
       this.pipeline.world.remove(...(old.scenery as Object3D[]));
       old.leave();
       this.audio.reset();
+      this.turnTo(place);
       this.settleIn(next);
       this.place(true);
       await this.fill();
-      await this.pipeline.compile(this.vehicle.bodies, next.samples());
+      await this.pipeline.compile([...this.vehicle.bodies, ...(this.chase.active ? this.chase.bodies : [])], next.samples());
       this.clock.reset(performance.now());
     } finally {
       this.preparing--;
     }
   }
 
+  private turnTo(place: Place): void {
+    this.here = place;
+    this.teased = false;
+    this.storm.haunt(place === Place.Chase);
+
+    if (place === Place.Chase) {
+      this.chase.enter(this.vehicle);
+      this.ride.onStep = this.chase.step;
+    } else {
+      this.ride.onStep = null;
+      this.ride.coasting = false;
+      this.chase.leave();
+    }
+  }
+
   private arrive(): void {
-    if (this.stage.id !== this.wanted) {
+    if (this.here !== this.wanted) {
       this.depart();
 
       return;
@@ -450,19 +532,28 @@ export class Game {
       if (this.vehicle) this.stage.configure(graphics, before ?? null);
       if (!before || before.weather !== graphics.weather) this.effects.setQuality(graphics.weather);
       if (!before || before.fog !== graphics.fog) this.effects.setMist(graphics.fog);
-      if (!before || before.cockpitDetail !== graphics.cockpitDetail) this.vehicle?.setQuality(graphics.cockpitDetail);
+      if (!before || before.cockpitDetail !== graphics.cockpitDetail) {
+        this.vehicle?.setQuality(graphics.cockpitDetail);
+        this.chase.setQuality(graphics.cockpitDetail);
+      }
+
       this.layoutLayers();
       if (before && this.vehicle && SHADER_KEYS.some((key) => before[key] !== graphics[key])) this.prepareShaders();
     }
 
     this.rider.motion = next.cameraMotion;
     this.ride.setHandling(next.handling);
+    this.chase.gentle = next.gentleEnding;
+    this.chase.feel.motion = next.cameraMotion;
+    this.storm.climate.gentle = next.gentleEnding || matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.chase.sound.setVolume(next.pursuitVolume);
     this.audio.setVolumes({ master: next.masterVolume, engine: next.engineVolume, weather: next.weatherVolume });
   }
 
   private prepareShaders(): void {
     this.preparing++;
-    const bodies = this.rider.fallen ? [] : this.vehicle.bodies;
+    const bodies = this.rider.fallen ? [] : [...this.vehicle.bodies];
+    if (this.chase.active && !this.chase.captured) bodies.push(...this.chase.bodies);
 
     this.pipeline
       .compile(bodies, this.stage.samples())
@@ -476,8 +567,10 @@ export class Game {
 
   private place(fresh: boolean): void {
     this.stage.renew(fresh);
+    this.ride.coasting = false;
     this.ride.repair();
     this.ride.start();
+    this.chase.reset(this.ride.state);
     this.vehicle.clean();
     this.reached = false;
     this.guided = false;
@@ -508,7 +601,49 @@ export class Game {
     this.clock.reset(performance.now());
     this.ui.show('riding');
     this.ui.announce('주행을 시작했습니다');
+    this.startChase();
     if (this.away) this.pause();
+  }
+
+  private startChase(): void {
+    if (this.goal !== 'chase') return;
+
+    this.calm = this.briefed ? FIRST_CALM : BRIEFING_TIME;
+    if (this.briefed) return;
+
+    this.briefed = true;
+    this.ui.brief();
+  }
+
+  private capture(): void {
+    if (this.ui.screen !== 'riding' && this.ui.screen !== 'crashed') return;
+
+    this.onDark = null;
+    this.fadeTarget = 1;
+    this.controls.releaseAll();
+    this.ride.coasting = true;
+    this.ui.show('ending');
+    this.chase.seize(this.scene);
+  }
+
+  private get scene(): SeizedScene {
+    return { state: this.ride.state, weather: this.stage.climate.state, vehicle: this.vehicle, camera: this.pipeline.camera, clear: (s, d, ahead, reach) => this.ride.isClear(s, d, ahead, reach) };
+  }
+
+  private closeChase(): void {
+    const km = this.chase.flight.km;
+    const record = km > this.chaseBest;
+    this.fade = 0;
+    this.fadeTarget = 0;
+    this.audio.reset();
+
+    if (record) {
+      this.chaseBest = km;
+      saveChaseBest(km);
+      this.ui.setChaseBest(km);
+    }
+
+    this.ui.caught(km, this.chaseBest, record && km > 0.01);
   }
 
   private pause(): void {
@@ -559,6 +694,7 @@ export class Game {
       this.audio.resume();
       this.ui.show('riding');
       this.ui.announce('출발 지점에서 다시 시작합니다');
+      this.startChase();
       if (this.away) this.pause();
     });
   }
@@ -567,6 +703,14 @@ export class Game {
     this.ui.leave();
     this.audio.pause();
     this.darken(() => {
+      if (this.here === Place.Chase) {
+        this.pipeline.world.remove(...(this.stage.scenery as Object3D[]));
+        this.stage.leave();
+        this.turnTo(Place.Storm);
+        this.settleIn(this.storm);
+      }
+
+      this.wanted = this.here;
       this.rebuildWorld();
       this.audio.reset();
       this.audio.pause();
@@ -583,10 +727,11 @@ export class Game {
   }
 
   private recover(): void {
-    if (this.onDark || this.ui.screen !== 'riding') return;
+    if (this.onDark || this.ui.screen !== 'riding' || this.chase.captured) return;
 
     this.darken(() => {
       this.ride.recover();
+      this.chase.relocate(this.ride.state);
       this.afterCut();
     });
   }
@@ -597,6 +742,7 @@ export class Game {
     this.ui.leave();
     this.darken(() => {
       this.ride.remount();
+      this.chase.relocate(this.ride.state);
       this.afterCut();
       this.ui.show('riding');
       if (this.away) this.pause();
@@ -637,11 +783,18 @@ export class Game {
       return;
     }
 
-    const playing = backdrop === 'riding' || backdrop === 'crashed';
+    const ending = backdrop === 'ending';
+    const playing = backdrop === 'riding' || backdrop === 'crashed' || ending;
     this.ui.damage(this.ride.state.damage, playing ? dt : 0);
     this.advanceFade(dt);
 
-    if (backdrop === 'paused') {
+    if (backdrop === 'caught') {
+      if (this.fadeTarget === 1) this.draw(this.ride.state, 0);
+
+      return;
+    }
+
+    if (backdrop === 'paused' || (ending && this.away)) {
       this.draw(this.ride.state, 0);
 
       return;
@@ -651,14 +804,17 @@ export class Game {
     const riding = backdrop === 'riding';
     this.controls.update(dt, this.ride.state.speed);
     const flow = dt * this.crashPace();
-    const state = this.ride.advance(this.waiting ? 0 : flow, riding ? this.controls.input : IDLE, climate.state);
+    const held = this.waiting || (this.here === Place.Chase && this.onDark !== null);
+    const input = ending ? this.chase.coast(this.ride.state, flow) : riding ? this.controls.input : IDLE;
+    const state = this.ride.advance(held ? 0 : flow, input, climate.state);
     this.rebase(state);
     this.stage.follow(state);
     climate.update(dt, state.s, state.d, state.speed);
 
     if (riding) this.follow(state, dt);
     this.audio.update(state, climate.state, dt);
-    this.draw(state, flow);
+    this.draw(state, held ? 0 : flow);
+    if (this.chase.over && this.ui.screen === 'ending') this.closeChase();
   };
 
   private crashPace(): number {
@@ -676,11 +832,25 @@ export class Game {
       this.checkArrival(state, dt);
     } else if (this.goal === 'endless') {
       this.measure(state);
+    } else if (this.goal === 'chase') {
+      this.flee(dt);
     } else {
       this.roam(state);
     }
 
     this.offerHints(state);
+  }
+
+  private flee(dt: number): void {
+    this.ui.travelled(this.chase.flight.km);
+    this.chase.touch = document.body.dataset.input === 'touch';
+    if (this.waiting) return;
+
+    this.calm -= dt;
+    if (this.calm > 0) return;
+
+    this.ui.endBriefing();
+    this.chase.begin();
   }
 
   private roam(state: RideState): void {
@@ -689,7 +859,7 @@ export class Game {
 
     if (!this.guided && this.ridge.nearing(state)) {
       this.guided = true;
-      this.ui.notice('울타리를 지나 안쪽 공터까지 가세요');
+      this.ui.notice('울타리를 지나 안쪽 들판까지 가세요');
     }
 
     if (this.reached || !this.ridge.arrived(state)) return;
@@ -716,6 +886,12 @@ export class Game {
   }
 
   private offerHints(state: RideState): void {
+    if (this.goal === 'chase' && this.chase.pressing) {
+      this.ui.withdrawHint();
+
+      return;
+    }
+
     if (state.distance > 260 && state.speed > 15) this.ui.hint('tuck');
 
     if (this.goal === 'roam') {
@@ -735,7 +911,7 @@ export class Game {
     const dx = -Math.round(x / REBASE_STEP) * REBASE_STEP;
     const dz = -Math.round(z / REBASE_STEP) * REBASE_STEP;
 
-    for (const part of [this.stage, this.ride, this.rider, this.vehicle, this.effects, this.pipeline]) {
+    for (const part of [this.stage, this.ride, this.rider, this.vehicle, this.effects, this.pipeline, this.chase]) {
       part.shift(dx, 0, dz);
     }
   }
@@ -770,6 +946,7 @@ export class Game {
   private draw(state: RideState, dt: number, unlimited = this.waiting): void {
     const { pipeline, stage } = this;
     const weather = stage.climate.state;
+    if (this.chase.active) this.chase.sense(state, dt);
     stage.climate.paint();
     const down = state.mode !== RideMode.Riding;
 
@@ -779,12 +956,13 @@ export class Game {
     pipeline.updateLighting(weather);
     if (!down) this.vehicle.update(state, weather, this.rider.pose, dt);
     if (!this.fetching) stage.update(pipeline.camera, state, dt, unlimited);
+    if (this.chase.active) this.chase.update(state, weather, this.vehicle, pipeline.camera, dt);
     this.effects.update(pipeline.renderer, pipeline.camera, state, weather, dt);
-    pipeline.setLens(this.effects.lens.texture, this.rider.fallen ? 0.55 : 1);
+    pipeline.setLens(this.effects.lens.texture, (this.rider.fallen ? 0.55 : 1) * (1 - this.chase.sealed));
     pipeline.closeUp = down;
     pipeline.stance.set(state.pitch, state.yaw, state.lean);
     pipeline.stage = this.rider.fallen ? null : stage.mirror;
-    pipeline.fade = this.fade;
+    pipeline.fade = this.fade * (1 - this.chase.dark);
     pipeline.daze = this.rider.dazeAmount;
     pipeline.render(dt);
   }

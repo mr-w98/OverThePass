@@ -138,6 +138,12 @@ export class ObstacleField {
   break(obstacle: Obstacle): void {
     this.version++;
     this.broken.add(obstacle);
+    if ('snapped' in obstacle) obstacle.snapped = true;
+  }
+
+  uproot(id: number, s: number): void {
+    const obstacle = this.near(s).find((item) => item.id === id);
+    if (obstacle) this.break(obstacle);
   }
 
   mend(): void {

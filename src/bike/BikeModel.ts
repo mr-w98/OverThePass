@@ -1,6 +1,7 @@
 import { type BufferAttribute, Group, type IUniform, Matrix4, Mesh, type MeshDepthMaterial, type MeshStandardMaterial, Object3D, Quaternion, type Texture, type Vector2, Vector3 } from 'three';
 import { clamp, damp, saturate, smoothstep } from '../core/math';
 import { MapId, Quality, RideMode, type RideState, type WeatherState } from '../core/types';
+import { felt } from '../chase/feel/felt';
 import { atmosphere } from '../render/atmosphere';
 import { type BikeAsset, loadBikeAsset, loadBikeTexture, SPACE } from './bikeAsset';
 import { BikeHull } from './bikeHull';
@@ -21,6 +22,10 @@ const LAMP_CENTER = new Vector3(0, 0.935, -0.65);
 const LAMP_DIRECTION = new Vector3(0, -0.075, -1).normalize();
 const BAR_YAW = 1.5;
 const BAR_ROLL = 0.7;
+const RATTLE = 0.013;
+const RATTLE_PACE = 107;
+const SQUAT = 0.09;
+const SQUAT_DROP = 0.035;
 const TURN = Math.PI * 2;
 const RETIRE_FRAMES = 180;
 
@@ -398,10 +403,11 @@ export class BikeModel {
     const frontDrop = state.forkTravel * BIKE.steerAxis.y;
     const rearDrop = state.shockTravel;
 
-    this.chassis.position.y = -(frontDrop + rearDrop) / 2;
-    this.chassis.rotation.x = Math.atan2(rearDrop - frontDrop, BIKE.wheelbase);
+    this.chassis.position.y = -(frontDrop + rearDrop) / 2 - felt.squat * SQUAT_DROP;
+    this.chassis.rotation.x = Math.atan2(rearDrop - frontDrop, BIKE.wheelbase) + felt.squat * SQUAT;
 
-    this.turn.setFromAxisAngle(BIKE.steerAxis, state.steerAngle);
+    const struck = felt.wrench + felt.rattle * RATTLE * Math.sin(this.clock * RATTLE_PACE) + felt.quake;
+    this.turn.setFromAxisAngle(BIKE.steerAxis, state.steerAngle + struck);
     this.steering.quaternion.copy(this.turn);
     this.pivotMatrix(this.uniforms.uBikeSteer.value, this.turn, BIKE.steerPivot);
 
@@ -476,6 +482,9 @@ export class BikeModel {
     const lamp = (1 - smoothstep(0.82, 0.95, damage.headlight)) * (1 - 0.45 * damage.headlight) * flicker;
 
     uniforms.uBikeTail.value = (0.55 + this.stopLight * 5.5) * (1 - 0.5 * smoothstep(0.7, 1, damage.total));
+    uniforms.uBikeStop.value = this.stopLight;
+    uniforms.uBikeShiver.value.set(felt.shiver[0], felt.shiver[1]);
+    uniforms.uBikeBreath.value.set(felt.breath[0], felt.breath[1]);
     uniforms.uBikeRing.value = 2.6 * (1 - smoothstep(0.75, 0.95, damage.headlight) * 0.94);
     uniforms.uBikeLamp.value = 7 * lamp;
 
@@ -495,6 +504,6 @@ export class BikeModel {
       this.ground.y = Math.min(state.crash.bike.position.y, headlight.position.y - 0.1);
     }
 
-    this.light.update(headlight.position, headlight.direction, this.ground, this.groundUp, lamp * (1 - 0.35 * weather.clearing));
+    this.light.update(headlight.position, headlight.direction, this.ground, this.groundUp, lamp * (1 - 0.35 * weather.clearing) * (1 - 0.8 * Math.min(1, felt.squat * 1.4)));
   }
 }

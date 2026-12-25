@@ -104,6 +104,10 @@ vec3 landLight(vec3 n, float sunlit) {
   vec3 around = mix(uAmbientGround, uAmbientSky, 0.6);
   vec3 light = n.y > 0.0 ? mix(around, uAmbientSky, n.y) : mix(around, uAmbientGround, sqrt(-n.y));
 
+#ifdef CHASE
+  light += lampLight(n, gPlace);
+#endif
+
   return light + uSunColor * max(dot(n, uSunDirection), 0.0) * sunlit * gSunlit;
 }
 
@@ -111,6 +115,11 @@ vec3 leafGlow(vec3 n, vec3 view, float sunlit) {
   float behind = max(dot(-n, uSunDirection), 0.0);
   float toward = pow(max(dot(-view, uSunDirection), 0.0), 4.0);
   toward += uDusk * 0.5 * pow(max(dot(view, uSunDirection), 0.0), 2.0);
+#ifdef CHASE
+  float through = headBeam(gPlace) * 0.3 * max(dot(-n, normalize(uFront.xyz - gPlace)), 0.0);
+
+  return HEAD_TINT * through + uSunColor * (behind * 0.55 + toward * 0.75) * sunlit * gSunlit + mix(uAmbientGround, uAmbientSky, 0.5) * 0.45;
+#endif
 
   return uSunColor * (behind * 0.55 + toward * 0.75) * sunlit * gSunlit + mix(uAmbientGround, uAmbientSky, 0.5) * 0.45;
 }

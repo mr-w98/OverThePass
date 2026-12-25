@@ -1,8 +1,8 @@
 import type { Vector3 } from 'three';
 import type { Handling } from '../core/settings';
-import { RagdollJoint, RideMode, type ControlInput, type Obstacle, type RideState, type Shiftable, type WeatherState } from '../core/types';
+import { type DamageState, RagdollJoint, RideMode, type ControlInput, type Obstacle, type RideState, type Shiftable, type WeatherState } from '../core/types';
 import type { RidePose, RideRules, Route, SurfaceMap } from '../road/route';
-import { BikeSim } from './BikeSim';
+import { BikeSim, type Knock } from './BikeSim';
 import type { CrashSim } from './CrashSim';
 import type { ObstacleKey } from './ObstacleField';
 import { blendRideState, copyRideState, createRideState, shiftRideState } from './rideState';
@@ -21,6 +21,7 @@ export interface Recovery {
 }
 
 export type BreakListener = (id: number, velocity: Vector3) => void;
+export type StepListener = (state: Readonly<RideState>, dt: number) => void;
 
 export class RideLoop implements Shiftable {
   readonly state: RideState = createRideState();
@@ -29,10 +30,13 @@ export class RideLoop implements Shiftable {
     return;
   };
 
+  onStep: StepListener | null = null;
+
   private readonly sim: BikeSim;
   private readonly previous: RideState = createRideState();
   private readonly safe: RidePose;
   private readonly candidate: RidePose;
+  private readonly fell: RidePose;
   private accumulator = 0;
   private steady = 0;
 
@@ -49,11 +53,16 @@ export class RideLoop implements Shiftable {
     };
     this.safe = { ...rules.start() };
     this.candidate = { ...this.safe };
+    this.fell = { ...this.safe };
     this.start();
   }
 
   get wreck(): Pick<CrashSim, 'ground' | 'obstacles'> {
     return this.sim.crash;
+  }
+
+  isClear(s: number, d: number, ahead: number, reach: number): boolean {
+    return this.sim.obstacles.isClear(s, d, ahead, reach);
   }
 
   enter(rules: RideRules): void {
@@ -64,6 +73,10 @@ export class RideLoop implements Shiftable {
 
   setHandling(handling: Handling): void {
     this.sim.handling = handling;
+  }
+
+  set coasting(coasting: boolean) {
+    this.sim.immune = coasting;
   }
 
   addObstacles(key: ObstacleKey, list: readonly Obstacle[]): void {
@@ -83,6 +96,18 @@ export class RideLoop implements Shiftable {
     this.place(this.safe);
   }
 
+  get wear(): DamageState {
+    return this.sim.state.damage;
+  }
+
+  knock(knock: Readonly<Knock>): void {
+    this.sim.knock(knock);
+  }
+
+  uproot(id: number, s: number): void {
+    this.sim.obstacles.uproot(id, s);
+  }
+
   recover(): void {
     this.place(this.rules.resume(this.safe, this.sim.obstacles, this.sim.state));
   }
@@ -92,7 +117,7 @@ export class RideLoop implements Shiftable {
 
     if (state.mode === RideMode.Riding) return;
 
-    this.place(this.rules.remount(state, this.sim.obstacles));
+    this.place(this.rules.remount(state, this.sim.obstacles, this.fell));
     this.sim.startEngine();
     copyRideState(this.sim.state, this.previous);
     copyRideState(this.sim.state, this.state);
@@ -117,6 +142,7 @@ export class RideLoop implements Shiftable {
       this.sim.step(FIXED_STEP, input, weather);
       this.accumulator -= FIXED_STEP;
       this.track();
+      this.onStep?.(this.sim.state, FIXED_STEP);
     }
 
     blendRideState(this.previous, this.sim.state, this.accumulator / FIXED_STEP, this.state);
@@ -131,6 +157,7 @@ export class RideLoop implements Shiftable {
     this.accumulator = 0;
     this.steady = 0;
     Object.assign(this.candidate, pose);
+    Object.assign(this.fell, pose);
     copyRideState(this.sim.state, this.previous);
     copyRideState(this.sim.state, this.state);
   }
@@ -159,6 +186,12 @@ export class RideLoop implements Shiftable {
     if (!this.recovery.requested && this.isLost()) {
       this.recovery.requested = true;
       this.recovery.reason = RecoveryReason.Lost;
+    }
+
+    if (state.mode === RideMode.Riding) {
+      this.fell.s = state.s;
+      this.fell.d = state.d;
+      this.fell.yaw = state.yaw;
     }
 
     const stable =

@@ -153,6 +153,9 @@ void main() {
   albedo *= mix(1.0, 0.76, uFilm);
   vec3 normal = normalize(vec3(out2.x * 0.55, 0.85, out2.y * 0.55));
   float reach = ridgeReach(ground + vec3(0.0, height * t * 0.8 + 0.05, 0.0));
+#ifdef CHASE
+  gPlace = place;
+#endif
   gSunlit = 0.0;
   float occlusion = mix(mix(0.17, 0.4, uDusk), 1.0, smoothstep(0.0, 0.8, t)) * mix(1.0, 0.62, cover.b);
   occlusion = mix(occlusion, mix(0.62, 0.42, cover.b), smoothstep(18.0, 90.0, range) * 0.7);
@@ -241,6 +244,9 @@ void main() {
   float pick = fract(seed * 31.3);
   vec3 tone = pick < 0.4 ? vec3(0.125, 0.07, 0.03) : pick < 0.7 ? vec3(0.085, 0.045, 0.025) : pick < 0.84 ? vec3(0.17, 0.12, 0.038) : vec3(0.055, 0.038, 0.027);
   tone *= mix(0.7, 1.15, fract(seed * 71.0)) * mix(1.0, 0.72, uFilm);
+#ifdef CHASE
+  gPlace = place;
+#endif
   gSunlit = ridgeReach(ground);
   float occlusion = mix(0.9, 0.62, cover.b);
   vColor = tone * landLight(normal, dapple(root, cover.b)) * occlusion;
@@ -319,6 +325,9 @@ void main() {
   float moss = smoothstep(0.5, 0.75, bed) * smoothstep(0.2, 0.9, normal.y) * 0.7;
   vec3 tone = mix(vec3(0.075, 0.068, 0.056), vec3(0.132, 0.124, 0.112), fract(seed * 29.0)) * mix(0.62, 1.3, grime) * mix(1.0, 0.56, uFilm);
   tone = mix(tone, vec3(0.045, 0.054, 0.018), max(moss, cover.b * 0.6 * step(0.1, normal.y)));
+#ifdef CHASE
+  gPlace = place;
+#endif
   gSunlit = ridgeReach(place);
   if (uDusk > 0.5) tone = mix(tone * vec3(3.1, 2.75, 2.2), vec3(0.3, 0.245, 0.17), 0.45 * (1.0 - smoothstep(-0.1, 0.4, position.y)));
   float occlusion = mix(mix(0.22, 0.5, uDusk), 1.0, smoothstep(0.0, 0.62, position.y)) * mix(1.0, 0.65, cover.b);
@@ -407,6 +416,9 @@ void main() {
   vec3 view = normalize(cameraPosition - place);
   float rusty = smoothstep(0.5, 0.95, dice.z * 0.6 + seed * 0.5);
   vec3 tone = mix(vec3(0.86, 0.96, 0.74), vec3(1.6, 1.0, 0.56), rusty) * mix(1.0, 0.76, uFilm);
+#ifdef CHASE
+  gPlace = place;
+#endif
   float occlusion = mix(0.24, 0.92, smoothstep(0.0, 0.6, t));
   float sunlit = dapple(root, cover.b);
   vTone = tone * (landLight(normal, sunlit) * occlusion + leafGlow(normal, view, sunlit) * 0.6 * t);
@@ -484,6 +496,9 @@ void main() {
   place.y -= dot(sway, sway) * strength * strength * aFrond.y * tall * 0.22;
 
   vec3 view = normalize(cameraPosition - place);
+#ifdef CHASE
+  gPlace = place;
+#endif
   gSunlit = ridgeReach(ground + vec3(0.0, aFrond.y * tall, 0.0));
   float occlusion = mix(0.3, 1.0, smoothstep(0.0, 0.6, aFrond.y)) * mix(1.0, 0.62, cover.b);
   vec3 normal = normalize(vec3(sway.x * 0.2, 1.0, sway.y * 0.2) + cross(across, vec3(0.0, 1.0, 0.0)) * 0.3);
